@@ -1,8 +1,18 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.core.config import Settings
+from app.core.document_owners import HEAOwnerDirectory
+from app.modules.documents.api.router import router as documents_router
+from app.modules.documents.application.service import DocumentService
+from app.modules.documents.contracts import DocumentError
+from app.modules.documents.infrastructure.memory import InMemoryDocumentRepository
+from app.modules.documents.infrastructure.storage import LocalSourceStorage
+from app.modules.documents.infrastructure.validation import StructuralContentValidator
 from app.modules.hea.api.errors import install_error_handlers
 from app.modules.hea.api.router import router as hea_router
 from app.modules.hea.application.service import HEAService
@@ -14,21 +24,54 @@ class HealthResponse(BaseModel):
 
 
 def create_app(
-    settings: Settings | None = None, *, hea_service: HEAService | None = None
+    settings: Settings | None = None,
+    *,
+    hea_service: HEAService | None = None,
+    document_service: DocumentService | None = None,
 ) -> FastAPI:
     settings = settings if settings is not None else Settings()
-    application = FastAPI(title=settings.app_name)
+
+    @asynccontextmanager
+    async def lifespan(application):
+        try:
+            yield
+        finally:
+            application.state.document_service.close()
+
+    application = FastAPI(title=settings.app_name, lifespan=lifespan)
     application.state.hea_service = (
         hea_service if hea_service is not None else HEAService(InMemoryHEARepository())
     )
     install_error_handlers(application)
+    application.state.document_service = document_service or DocumentService(
+        HEAOwnerDirectory(application.state.hea_service),
+        InMemoryDocumentRepository(),
+        LocalSourceStorage(settings.upload_root),
+        StructuralContentValidator(),
+        max_upload_bytes=settings.max_upload_bytes,
+    )
+
+    @application.exception_handler(DocumentError)
+    async def document_error(request, exc):
+        return JSONResponse(
+            status_code=exc.status,
+            content={
+                "error": {
+                    "code": exc.code,
+                    "message": "The document operation was rejected.",
+                    "issues": [],
+                }
+            },
+        )
+
     application.include_router(hea_router)
+    application.include_router(documents_router)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "X-Document-Filename"],
     )
 
     @application.get("/health", response_model=HealthResponse, tags=["health"])

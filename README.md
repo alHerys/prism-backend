@@ -31,7 +31,7 @@ local `.env` file is read from the working directory; environment variables
 take precedence. See `.env.example` for non-secret defaults. CORS origins are
 an explicit JSON array, defaulting to `["http://localhost:5173"]`; wildcard
 origins are rejected. Cross-origin requests permit GET, POST and PUT with
-Content-Type, without credentials.
+Content-Type and X-Document-Filename, without credentials.
 
 ## Verify
 
@@ -105,9 +105,11 @@ This is not persistent storage, a production audit trail or authenticated evalua
 identity. Authentication is not implemented for the local demo.
 
 Internal application ingress allocates document references and binds extractor
-payloads to them. There is no HTTP upload/candidate ingress, PDF parser or real
-provider. An allocated reference with `candidate_available=false` does not claim
-that a PDF was uploaded. Fake extraction exists only in tests.
+payloads to them. Document upload now exists separately, as described below;
+there is no HTTP candidate ingress or real extractor/provider. An allocated
+reference with `candidate_available=false` may be an internal placeholder or an
+uploaded source awaiting extraction. Check document metadata for stored bytes.
+Fake extraction exists only in tests.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -176,3 +178,110 @@ The fixture uses a test-only fake extractor and registers its payload internally
 It does not read a PDF, contact a provider, establish extraction accuracy, or prove
 compatibility with Novita. Shared contracts remain at workspace
 `docs/data-contracts.md`, outside this Git repository.
+
+
+## Document foundation
+
+PDF Form A5 and XLSX OE/vendor bids can be uploaded and traced without extraction.
+The document module imports no HEA calculation objects. An injected owner directory
+checks application procurement/vendor records; current demo composition bridges
+the HEA in-memory directory. Later Price Deviation use cases can consume this
+neutral document/ownership boundary. Form A5 uploads register the same generated
+document ID in HEA, with the vendor name from the directory. They create no
+candidate, review or financial values. OE and vendor bids have source references
+only. Novita/provider compatibility remains unverified.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/documents/procurements/{p}` | Upload raw binary source |
+| GET | `/documents/procurements/{p}` | List source metadata |
+| GET | `/documents/procurements/{p}/{d}` | Read source metadata |
+
+POST requires query `role` and, for vendor documents, `vendor_id`. `FORM_A5`
+requires PDF plus vendor; `OE` requires XLSX without vendor; `VENDOR_BID` requires
+XLSX plus vendor. The body is raw binary, not multipart. Content-Type must be
+`application/pdf` or
+`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, matching
+filename extension and validated content. `X-Document-Filename` is a required
+ASCII header containing a percent-encoded UTF-8 filename: at most 2048 encoded
+bytes and 255 decoded Unicode characters. Malformed percent escapes, invalid UTF-8,
+blank names and control characters including NUL/CR/LF are rejected. The decoded
+filename is metadata only; traversal strings never control storage paths.
+
+With an independently created PDF and procurement/vendor UUIDs from the HEA API:
+
+```sh
+curl --request POST \
+  'http://127.0.0.1:8000/documents/procurements/PROCUREMENT_UUID?role=FORM_A5&vendor_id=VENDOR_UUID' \
+  --header 'Content-Type: application/pdf' \
+  --header 'X-Document-Filename: Fictional%20Form%20A5.pdf' \
+  --data-binary @/absolute/path/to/fictional-form-a5.pdf
+```
+
+Replace the UUID placeholders. Responses return generated document ID, ownership,
+role, original filename, canonical MIME, actual byte size, SHA-256, UTC upload
+timestamp, storage state and optional cleanup timestamp. They expose no path,
+parser object or document content. Identical uploads receive distinct IDs; there
+is no automatic replacement, deduplication or newest-source selection.
+
+`PRISM_MAX_UPLOAD_BYTES` defaults to 10485760 (10 MiB) and must be positive. Actual
+streamed bytes are capped before parsing, including chunked requests and false
+Content-Length values. Filename-extension/MIME/signature mismatch returns 415;
+size returns 413; corrupt, empty, encrypted, macro-bearing or over-budget sources
+return 422. Unknown/foreign ownership returns 404; storage/publication failure
+returns 503. Errors use the existing safe envelope and omit source bytes, filenames,
+parser diagnostics and local paths. No header/document logging is added.
+
+Validation is structural, not extraction, malware scanning or a guarantee of all
+PDF content-stream readability. PDFs use a strict parser, require a catalog/page
+tree with 1–500 pages and reject encryption, including an empty password. Text,
+content streams, JavaScript and attachments are not executed or extracted. XLSX
+validation preflights ZIP metadata before XML deep reads: at most 4096 entries,
+50 MiB expanded total and 10 MiB per entry. Actual bounded reads check CRC/expanded
+size. Duplicate/unsafe ZIP paths, symlinks, encrypted ZIP/OLE containers and
+unsupported compression are rejected. OPC/workbook/worksheet relationships and
+content types are validated. Macro/VBA/XLM content is rejected based on actual
+parts, content types and relationships, even when renamed `.xlsx`. XML DTD/entity
+and external entity expansion are forbidden. Worksheets have at most 32 sheets,
+100000 rows, 256 columns and 500000 actual cells across the workbook; dimensions
+and actual coordinates/counts are checked. XML depth is limited to 128 and nodes
+to 1000000 per part. These are technical demo limits, not procurement rules.
+
+Well-formed external workbook/link relationships, including legacy link metadata,
+are accepted as inert source data. Validation never fetches or dereferences their
+targets, runs formula values or follows external links. Accepting a relationship
+does not establish trust in its target. No AI provider or workbook extraction
+library is required for this package.
+
+Original bytes are written under
+`backend/.runtime/uploads/<generated-session>/<generated-document-id>/source.pdf`
+or `source.xlsx`, with a generated staging file and atomic publication. Runtime
+files are ignored by Git and separate from project data. The root defaults to
+this backend path independently of the working directory; `PRISM_UPLOAD_ROOT`
+can configure a private absolute runtime location. Paths reject symlinks; source
+reads require regular files, check immutable byte size/hash, and return a controlled
+409 when missing, cleaned or altered. Filenames never determine filesystem paths.
+
+Metadata/reference publication holds document then owner-directory locks; HEA never
+calls back into the document service. Mutation failure rolls back the newly created
+metadata and HEA reference, then removes source/staging files. Failed rollback
+quarantines only that new ID from both public APIs and records internal repair
+steps; no 201/success record is returned. `pending_repairs` and
+`retry_cleanup_orphans()` expose safe internal operational repair state. They only
+operate on this app/session's generated references, never earlier reviews/results.
+
+`DocumentService.cleanup(procurement_id, document_id)` is internal and explicit.
+It removes source bytes and retains a `CLEANED` metadata tombstone with ID/hash,
+ownership and timestamps. Repeated cleanup is idempotent; unlink failure returns
+503 and leaves AVAILABLE. HEA references, review history and evaluation snapshots
+are retained. A cleaned source cannot be reread for extraction. No public source
+download, delete, status-setting or extraction endpoint exists. Graceful application
+shutdown attempts cleanup of its own sources/session only. Crash termination may
+leave files behind: after confirming a process is stopped, an operator may remove
+that exact generated session directory. Never bulk-delete arbitrary runtime paths.
+
+State and repair tracking are per app, one process, and memory only; restart/reload
+loses all records. Runtime files are not persistence and must not be relied upon
+after restart. Production retention, auth, malware scanning and durable audits
+remain deferred. Default tests build fictional PDF and OOXML ZIP fixtures without
+reading internal project documents.

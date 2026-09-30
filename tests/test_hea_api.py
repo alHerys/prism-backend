@@ -403,7 +403,12 @@ def test_cors_rejects_unneeded_methods_and_headers(method, header):
 def test_openapi_contains_contracts_and_no_upload_or_candidate_endpoint(api_flow):
     client, _, _, _, _ = api_flow
     schema = client.get("/openapi.json").json()
-    assert len(schema["paths"]) == 10  # health + nine distinct HEA paths
+    hea_paths = {
+        path
+        for path in schema["paths"]
+        if path.startswith("/hea/") or path == "/health"
+    }
+    assert len(hea_paths) == 10  # health + nine distinct HEA paths
     assert "ConfirmReviewCommand" in schema["components"]["schemas"]
     for operations in schema["paths"].values():
         for operation in operations.values():

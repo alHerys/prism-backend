@@ -5,24 +5,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
+from app.core.errors import ErrorResponse as ErrorResponse
+
 from ..application.models import HEAApplicationError
-from ..contracts.extraction import ContractModel
 from ..domain import HEAValidationError
-
-
-class ErrorIssue(ContractModel):
-    code: str
-    field: str
-
-
-class ErrorDetail(ContractModel):
-    code: str
-    message: str
-    issues: tuple[ErrorIssue, ...]
-
-
-class ErrorResponse(ContractModel):
-    error: ErrorDetail
 
 
 def _response(status: int, code: str, message: str, issues=(), headers=None):

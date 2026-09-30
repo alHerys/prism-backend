@@ -1,0 +1,38 @@
+{
+  "form_a5": {
+    "method": "POST",
+    "path": "/documents/procurements/11111111-1111-4111-8111-111111111111",
+    "query": {
+      "role": "FORM_A5",
+      "vendor_id": "22222222-2222-4222-8222-222222222222"
+    },
+    "headers": {
+      "Content-Type": "application/pdf",
+      "X-Document-Filename": "Fictional%20Form%20A5.pdf"
+    },
+    "body": "Raw binary bytes of an independently created PDF; not this string."
+  },
+  "oe": {
+    "method": "POST",
+    "path": "/documents/procurements/11111111-1111-4111-8111-111111111111",
+    "query": {"role": "OE"},
+    "headers": {
+      "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "X-Document-Filename": "Fictional%20OE.xlsx"
+    },
+    "body": "Raw binary bytes of an independently created XLSX; not this string."
+  },
+  "vendor_bid": {
+    "method": "POST",
+    "path": "/documents/procurements/11111111-1111-4111-8111-111111111111",
+    "query": {
+      "role": "VENDOR_BID",
+      "vendor_id": "22222222-2222-4222-8222-222222222222"
+    },
+    "headers": {
+      "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "X-Document-Filename": "Fictional%20Bid.xlsx"
+    },
+    "body": "Raw binary bytes of an independently created XLSX; not this string."
+  }
+}
