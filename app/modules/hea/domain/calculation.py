@@ -58,6 +58,46 @@ def _raise_issues(issues: list[ValidationIssue]) -> None:
         raise HEAValidationError(tuple(issues))
 
 
+def _preference_number_issues(
+    preferences: ProcurementPreferences,
+) -> list[ValidationIssue]:
+    issues = []
+    for field in ("preferensi_barang", "preferensi_jasa"):
+        issues += _number_issue(
+            getattr(preferences, field), f"preferences.{field}", ratio=True
+        )
+    return issues
+
+
+def validate_preference_values(preferences: ProcurementPreferences) -> None:
+    """Validate values before confirmation, without calculating or changing state."""
+    _raise_issues(
+        _text_issue(preferences.procurement_id, "preferences.procurement_id")
+        + _preference_number_issues(preferences)
+    )
+
+
+def _form_identity_issues(form: ValidatedFormA5) -> list[ValidationIssue]:
+    issues = []
+    for field in ("procurement_id", "vendor_id", "vendor_name", "source_document_id"):
+        issues += _text_issue(getattr(form, field), field)
+    return issues
+
+
+def _form_number_issues(form: ValidatedFormA5) -> list[ValidationIssue]:
+    issues = []
+    for field in ("hpb", "hpj", "knb", "tkdn_barang", "tkdn_jasa"):
+        issues += _number_issue(
+            getattr(form, field), field, ratio=field.startswith("tkdn_")
+        )
+    return issues
+
+
+def validate_form_values(form: ValidatedFormA5) -> None:
+    """Validate identity and values independently of the confirmation gate."""
+    _raise_issues(_form_identity_issues(form) + _form_number_issues(form))
+
+
 def _validate_shared(
     procurement_id: str,
     preferences: ProcurementPreferences,
@@ -69,10 +109,7 @@ def _validate_shared(
         issues.append(ValidationIssue("PROCUREMENT_MISMATCH", "preferences"))
     if preferences.confirmation_status != ReviewStatus.CONFIRMED:
         issues.append(ValidationIssue("CONFIRMATION_REQUIRED", "preferences"))
-    for field in ("preferensi_barang", "preferensi_jasa"):
-        issues += _number_issue(
-            getattr(preferences, field), f"preferences.{field}", ratio=True
-        )
+    issues += _preference_number_issues(preferences)
     issues += _text_issue(policy.policy_id, "policy.policy_id")
     issues += _text_issue(policy.status, "policy.status")
     for field in ("min_tkdn_barang", "min_tkdn_jasa"):
@@ -87,15 +124,10 @@ def _validate_shared(
 
 
 def _validate_form(form: ValidatedFormA5) -> None:
-    issues = []
-    for field in ("procurement_id", "vendor_id", "vendor_name", "source_document_id"):
-        issues += _text_issue(getattr(form, field), field)
+    issues = _form_identity_issues(form)
     if form.review_status != ReviewStatus.CONFIRMED:
         issues.append(ValidationIssue("CONFIRMATION_REQUIRED", "review_status"))
-    for field in ("hpb", "hpj", "knb", "tkdn_barang", "tkdn_jasa"):
-        issues += _number_issue(
-            getattr(form, field), field, ratio=field.startswith("tkdn_")
-        )
+    issues += _form_number_issues(form)
     _raise_issues(issues)
 
 

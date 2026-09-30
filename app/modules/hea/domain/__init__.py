@@ -1,6 +1,11 @@
 """Public Python interface for the HEA domain (no HTTP or storage adapter)."""
 
-from .calculation import calculate_vendor, evaluate_vendors
+from .calculation import (
+    calculate_vendor,
+    evaluate_vendors,
+    validate_form_values,
+    validate_preference_values,
+)
 from .models import (
     SAMPLE_POLICY,
     CalculationPolicy,
@@ -31,4 +36,6 @@ __all__ = [
     "VendorCalculation",
     "calculate_vendor",
     "evaluate_vendors",
+    "validate_form_values",
+    "validate_preference_values",
 ]

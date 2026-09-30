@@ -1,0 +1,238 @@
+"""Application-owned identities, revisions and review state."""
+
+from dataclasses import replace
+from datetime import UTC, datetime
+from decimal import Decimal
+from uuid import uuid4
+
+from pydantic import ValidationError
+
+from ..contracts.extraction import (
+    A5_FIELDS,
+    ExtractionStatus,
+    FormA5ExtractionCandidate,
+    FormA5ExtractionPayload,
+    FormA5Identity,
+    SourceLocation,
+)
+from ..contracts.review import FormA5ReviewInput
+from ..domain import (
+    HEAValidationError,
+    ReviewStatus,
+    ValidatedFormA5,
+    ValidationIssue,
+    validate_form_values,
+)
+from .models import (
+    DraftFormA5Values,
+    FieldCorrection,
+    HEAApplicationError,
+    Procurement,
+    ReviewNotice,
+    ReviewRecord,
+    ReviewRevision,
+    Vendor,
+)
+from .ports import HEARepository
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _id() -> str:
+    return str(uuid4())
+
+
+def _name(value: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise HEAApplicationError("NAME_REQUIRED")
+    return value
+
+
+def _revision(expected: int, actual: int) -> None:
+    if type(expected) is not int or expected < 0:
+        raise HEAApplicationError("INVALID_REVISION")
+    if expected != actual:
+        raise HEAApplicationError("REVIEW_REVISION_CONFLICT", category="conflict")
+
+
+def _form_values(
+    identity: FormA5Identity, values: DraftFormA5Values
+) -> ValidatedFormA5:
+    # Value validation only. This is never sent to a calculation or confirmed mapper.
+    return ValidatedFormA5(
+        procurement_id=identity.procurement_id,
+        vendor_id=identity.vendor_id,
+        vendor_name=identity.vendor_name,
+        source_document_id=identity.source_document_id,
+        **{
+            f: Decimal(v) if (v := getattr(values, f)) is not None else None
+            for f in A5_FIELDS
+        },
+        review_status=ReviewStatus.REVIEW_REQUIRED,
+    )
+
+
+class HEAService:
+    def __init__(self, repository: HEARepository):
+        self.repository = repository
+
+    def _procurement(self, procurement_id: str) -> Procurement:
+        record = self.repository.get_procurement(procurement_id)
+        if record is None:
+            raise HEAApplicationError("RESOURCE_NOT_FOUND", category="not_found")
+        return record
+
+    def _document(self, procurement_id: str, document_id: str) -> FormA5Identity:
+        self._procurement(procurement_id)
+        record = self.repository.get_document(document_id)
+        if record is None or record.procurement_id != procurement_id:
+            raise HEAApplicationError("RESOURCE_NOT_FOUND", category="not_found")
+        return record
+
+    def _review(self, procurement_id: str, document_id: str) -> ReviewRecord:
+        self._document(procurement_id, document_id)
+        record = self.repository.get_review(document_id)
+        if record is None:
+            raise HEAApplicationError("RESOURCE_NOT_FOUND", category="not_found")
+        return record
+
+    def create_procurement(self, name: str) -> Procurement:
+        record = Procurement(_id(), _name(name))
+        with self.repository.transaction():
+            self.repository.put_procurement(record)
+        return record
+
+    def create_vendor(self, procurement_id: str, name: str) -> Vendor:
+        with self.repository.transaction():
+            self._procurement(procurement_id)
+            record = Vendor(procurement_id, _id(), _name(name))
+            self.repository.put_vendor(record)
+            return record
+
+    def allocate_document(self, procurement_id: str, vendor_id: str) -> FormA5Identity:
+        """Internal ingress for later upload/extraction; no claim of a stored PDF."""
+        with self.repository.transaction():
+            self._procurement(procurement_id)
+            vendor = self.repository.get_vendor(vendor_id)
+            if vendor is None or vendor.procurement_id != procurement_id:
+                raise HEAApplicationError("RESOURCE_NOT_FOUND", category="not_found")
+            identity = FormA5Identity(
+                procurement_id=procurement_id,
+                vendor_id=vendor_id,
+                vendor_name=vendor.name,
+                source_document_id=_id(),
+            )
+            self.repository.put_document(identity)
+            return identity
+
+    def register_candidate(
+        self,
+        procurement_id: str,
+        document_id: str,
+        payload: FormA5ExtractionPayload,
+        *,
+        subtotal_sources: tuple[SourceLocation | None, ...] = (),
+    ) -> ReviewRecord:
+        """Bind provider-independent payload to an allocated application identity.
+
+        subtotal_sources represents findings supplied by a later parser.
+        No subtotal discrepancy is detected here.
+        """
+        if not isinstance(payload, FormA5ExtractionPayload):
+            raise HEAApplicationError("CANDIDATE_PAYLOAD_INVALID")
+        with self.repository.transaction():
+            identity = self._document(procurement_id, document_id)
+            if self.repository.get_review(document_id) is not None:
+                raise HEAApplicationError(
+                    "CANDIDATE_ALREADY_REGISTERED", category="conflict"
+                )
+            try:
+                candidate = FormA5ExtractionCandidate(
+                    **identity.model_dump(), payload=payload
+                )
+            except ValidationError as exc:
+                raise HEAApplicationError("CANDIDATE_PROVENANCE_INVALID") from exc
+            notices = []
+            for field in A5_FIELDS:
+                extracted = getattr(payload, field)
+                if extracted.extraction_status == ExtractionStatus.AMBIGUOUS:
+                    notices.append(
+                        ReviewNotice(_id(), "AMBIGUOUS_FIELD", field, extracted.source)
+                    )
+            detected = payload.detected_vendor_name
+            if (
+                detected is not None
+                and detected.strip().casefold()
+                != identity.vendor_name.strip().casefold()
+            ):
+                notices.append(
+                    ReviewNotice(_id(), "VENDOR_NAME_REVIEW_REQUIRED", "vendor_name")
+                )
+            for source in subtotal_sources:
+                if source is not None and (
+                    not isinstance(source, SourceLocation)
+                    or source.document_id != document_id
+                ):
+                    raise HEAApplicationError("CANDIDATE_PROVENANCE_INVALID")
+                notices.append(
+                    ReviewNotice(_id(), "SUBTOTAL_MISMATCH", "subtotal", source)
+                )
+            values = DraftFormA5Values(
+                **{f: getattr(payload, f).normalized_value for f in A5_FIELDS}
+            )
+            record = ReviewRecord(
+                candidate,
+                1,
+                values,
+                ReviewStatus.REVIEW_REQUIRED,
+                tuple(notices),
+                (ReviewRevision(1, values, _now()),),
+            )
+            self.repository.put_review(record)
+            return record
+
+    def get_review(self, procurement_id: str, document_id: str) -> ReviewRecord:
+        with self.repository.transaction():
+            return self._review(procurement_id, document_id)
+
+    def save_review(
+        self,
+        procurement_id: str,
+        document_id: str,
+        expected_revision: int,
+        values: FormA5ReviewInput,
+    ) -> ReviewRecord:
+        if not isinstance(values, FormA5ReviewInput):
+            raise HEAApplicationError("REVIEW_INPUT_INVALID")
+        with self.repository.transaction():
+            record = self._review(procurement_id, document_id)
+            _revision(expected_revision, record.revision)
+            draft = DraftFormA5Values(**values.model_dump())
+            validate_form_values(_form_values(record.candidate, draft))
+            if record.values == draft:
+                return record
+            corrections = tuple(
+                FieldCorrection(f, getattr(record.values, f), getattr(draft, f))
+                for f in A5_FIELDS
+                if getattr(record.values, f) != getattr(draft, f)
+            )
+            revision = ReviewRevision(record.revision + 1, draft, _now(), corrections)
+            updated = replace(
+                record,
+                revision=revision.revision,
+                values=draft,
+                review_status=ReviewStatus.REVIEW_REQUIRED,
+                verified_issue_ids=(),
+                history=record.history + (revision,),
+            )
+            self.repository.put_review(updated)
+            return updated
+
+    def review_value_issues(self, record: ReviewRecord) -> tuple[ValidationIssue, ...]:
+        try:
+            validate_form_values(_form_values(record.candidate, record.values))
+        except HEAValidationError as exc:
+            return exc.issues
+        return ()
