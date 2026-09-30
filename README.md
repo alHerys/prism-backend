@@ -30,8 +30,8 @@ Configuration uses environment variables prefixed with `PRISM_`. An optional
 local `.env` file is read from the working directory; environment variables
 take precedence. See `.env.example` for non-secret defaults. CORS origins are
 an explicit JSON array, defaulting to `["http://localhost:5173"]`; wildcard
-origins are rejected. The baseline permits cross-origin GET requests without
-credentials. Additional methods will be configured when feature APIs need them.
+origins are rejected. Cross-origin requests permit GET, POST and PUT with
+Content-Type, without credentials.
 
 ## Verify
 
@@ -92,8 +92,87 @@ is the internal `ReviewStatus.CONFIRMED` enum. Neither a candidate nor a request
 schema can be passed to those mappers. Mapping preserves values as `Decimal`;
 financial validity is still enforced by domain calculation entrypoints.
 
-Constructing an internal snapshot does not prove evaluator confirmation. A later
-application workflow must own confirmation state and must never accept snapshots
-or caller status as request bodies. This package adds no confirmation workflow,
-HTTP routes, persistence, upload handling, provider integration, or correction
-history. Corrections must be retained by the later review workflow.
+Constructing an internal snapshot does not prove evaluator confirmation. The
+application workflow below owns that state. Boundary contracts alone do not
+implement confirmation, PDF extraction or persistence.
+
+## HEA review workflow and API
+
+Application-owned revisions, explicit document/preference confirmation and
+immutable evaluations use **in-memory storage, per application instance**. Use one
+backend process. Restart/reload loses all procurement, review and result records.
+This is not persistent storage, a production audit trail or authenticated evaluator
+identity. Authentication is not implemented for the local demo.
+
+Internal application ingress allocates document references and binds extractor
+payloads to them. There is no HTTP upload/candidate ingress, PDF parser or real
+provider. An allocated reference with `candidate_available=false` does not claim
+that a PDF was uploaded. Fake extraction exists only in tests.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/hea/procurements` | Create from `name` |
+| POST | `/hea/procurements/{p}/vendors` | Create vendor from `name` |
+| GET | `/hea/procurements/{p}` | Procurement overview |
+| GET / PUT | `/hea/procurements/{p}/documents/{d}/review` | Read / save full review |
+| POST | `/hea/procurements/{p}/documents/{d}/confirm` | Confirm document revision |
+| PUT | `/hea/procurements/{p}/preferences` | Save both preferences |
+| POST | `/hea/procurements/{p}/preferences/confirm` | Confirm preferences |
+| POST | `/hea/procurements/{p}/evaluations` | Select documents and calculate |
+| GET | `/hea/procurements/{p}/evaluations/{e}` | Read immutable evaluation |
+
+IDs are application-generated UUIDs. Review responses wrap
+`{"record": ..., "validation_issues": [...]}`. The record contains original
+candidate, nullable draft values, revision/status, notices, corrections,
+confirmation history and currently verified notice IDs. The overview includes
+vendors/documents, preferences and evaluation summaries. Absent preferences have
+revision 0, null values and REVIEW_REQUIRED status.
+
+All five review values must be supplied together. Financial JSON values are finite
+decimal strings; ratios are 0–1. No partial form-save or preference defaults are
+provided. Requests reject extra fields, including caller identity/status. Missing
+values remain null, never zero. Value validation uses domain rules without
+calculating or declaring a record confirmed.
+
+Saves and confirmation name `expected_revision`; evaluations also name expected
+preference and selected document revisions. Changes advance revision and cancel
+active confirmation/notice verification. Identical text is a no-op; `"1"` and
+`"1.0"` are different representations. Repeat confirmation is idempotent. Known
+ambiguity, vendor-name differences and supplied subtotal findings require explicit
+notice verification; verification cannot waive invalid financial values. No PDF
+subtotal detector is implemented.
+
+Evaluations explicitly select document IDs, at most one per vendor; a newer
+document is never chosen automatically. Confirmed preferences apply to all selected
+vendors. Unconfirmed documents are excluded before mapping/calculation. Results
+distinguish COMPLETE, PARTIAL and NO_VALID_VENDORS; numeric-capacity failures are
+explicit exclusions. Snapshots retain selected revisions, review evidence and
+domain input/preference/policy. Edits never mutate previous results. Calculation
+leaves confirmed documents CONFIRMED.
+
+Creates/evaluations return 201; reads, saves and confirmation return 200. Errors
+use `{"error":{"code":"...","message":"...","issues":[]}}`: 404 for missing
+resources in the procurement, 409 for revision/confirmation/duplicate-vendor
+conflicts, and 422 for invalid commands/financial values. Errors omit raw rejected
+input and Pydantic context. Document/financial payloads are not logged.
+
+### Try and verify
+
+Start with the Run command above and open `/docs`. Creating a procurement/vendor
+and saving/confirming preferences is available. Document review still requires
+later upload/extraction integration; there is no runtime fake or candidate injection
+endpoint. [`examples/hea_review_requests.json`](examples/hea_review_requests.json)
+contains fictional commands; replace its document UUID with a registered ID.
+
+The complete review → confirmation → evaluation → correction → new evaluation
+flow is reproducible using independent synthetic HTTP integration tests:
+
+```sh
+.venv/bin/python -m pytest tests/test_hea_api.py::test_full_http_flow_preserves_decimal_strings_source_and_old_results -v
+.venv/bin/python -m pytest tests/test_hea_api.py -v
+```
+
+The fixture uses a test-only fake extractor and registers its payload internally.
+It does not read a PDF, contact a provider, establish extraction accuracy, or prove
+compatibility with Novita. Shared contracts remain at workspace
+`docs/data-contracts.md`, outside this Git repository.

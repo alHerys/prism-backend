@@ -8,10 +8,11 @@ from ..contracts.extraction import (
     ContractModel,
     DecimalString,
     FormA5ExtractionCandidate,
+    FormA5Identity,
     SourceLocation,
 )
 from ..contracts.review import ProcurementPreferenceInput
-from ..domain import EvaluationResult, ReviewStatus, ValidationIssue
+from ..domain import EvaluationResult, EvaluationStatus, ReviewStatus, ValidationIssue
 
 
 class DraftFormA5Values(ContractModel):
@@ -102,6 +103,30 @@ class EvaluationSnapshot:
     # Retain review evidence even for excluded documents.
     reviews: tuple[ReviewRecord, ...]
     result: EvaluationResult
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentSummary:
+    identity: FormA5Identity
+    candidate_available: bool
+    revision: int | None
+    review_status: ReviewStatus | None
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationSummary:
+    evaluation_id: str
+    created_at: datetime
+    status: EvaluationStatus
+
+
+@dataclass(frozen=True, slots=True)
+class ProcurementOverview:
+    procurement: Procurement
+    vendors: tuple[Vendor, ...]
+    documents: tuple[DocumentSummary, ...]
+    preferences: PreferenceRecord
+    evaluations: tuple[EvaluationSummary, ...]
 
 
 class HEAApplicationError(ValueError):

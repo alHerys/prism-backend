@@ -37,13 +37,16 @@ from ..domain import (
 )
 from .models import (
     Confirmation,
+    DocumentSummary,
     DraftFormA5Values,
     EvaluationSnapshot,
+    EvaluationSummary,
     FieldCorrection,
     HEAApplicationError,
     PreferenceRecord,
     PreferenceRevision,
     Procurement,
+    ProcurementOverview,
     ReviewNotice,
     ReviewRecord,
     ReviewRevision,
@@ -443,3 +446,33 @@ class HEAService:
             if record is None or record.result.procurement_id != procurement_id:
                 raise HEAApplicationError("RESOURCE_NOT_FOUND", category="not_found")
             return record
+
+    def get_procurement(self, procurement_id: str) -> ProcurementOverview:
+        with self.repository.transaction():
+            procurement = self._procurement(procurement_id)
+            documents = []
+            for identity in self.repository.documents(procurement_id):
+                review = self.repository.get_review(identity.source_document_id)
+                documents.append(
+                    DocumentSummary(
+                        identity,
+                        review is not None,
+                        review.revision if review else None,
+                        review.review_status if review else None,
+                    )
+                )
+            evaluations = tuple(
+                EvaluationSummary(
+                    e.result.evaluation_id,
+                    e.created_at,
+                    e.result.status,
+                )
+                for e in self.repository.evaluations(procurement_id)
+            )
+            return ProcurementOverview(
+                procurement,
+                self.repository.vendors(procurement_id),
+                tuple(documents),
+                self.repository.get_preferences(procurement_id),
+                evaluations,
+            )
