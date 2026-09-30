@@ -23,6 +23,7 @@ class InMemoryHEARepository:
         self._reviews: dict[str, ReviewRecord] = {}
         self._preferences: dict[str, PreferenceRecord] = {}
         self._evaluations: dict[str, EvaluationSnapshot] = {}
+        self._quarantined_documents: set[str] = set()
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -48,6 +49,8 @@ class InMemoryHEARepository:
         )
 
     def get_document(self, document_id: str) -> FormA5Identity | None:
+        if document_id in self._quarantined_documents:
+            return None
         return self._documents.get(document_id)
 
     def put_document(self, record: FormA5Identity) -> None:
@@ -55,8 +58,42 @@ class InMemoryHEARepository:
 
     def documents(self, procurement_id: str) -> tuple[FormA5Identity, ...]:
         return tuple(
-            d for d in self._documents.values() if d.procurement_id == procurement_id
+            d
+            for d in self._documents.values()
+            if d.procurement_id == procurement_id
+            and d.source_document_id not in self._quarantined_documents
         )
+
+    def _rollback_document_publication(self, document_id: str) -> None:
+        # Only new ingress IDs enter this context. Never remove review history.
+        if document_id in self._reviews or any(
+            any(d.document_id == document_id for d in record.documents)
+            for record in self._evaluations.values()
+        ):
+            raise RuntimeError("Referenced document cannot be rolled back")
+        self._documents.pop(document_id, None)
+
+    @contextmanager
+    def document_publication(self, document_id: str) -> Iterator[None]:
+        with self._lock:
+            if (
+                document_id in self._documents
+                or document_id in self._quarantined_documents
+            ):
+                raise ValueError("Document reference already exists")
+            try:
+                yield
+            except BaseException:
+                self._quarantined_documents.add(document_id)
+                self._rollback_document_publication(document_id)
+                raise
+
+    def repair_document_publication(self, document_id: str) -> None:
+        with self._lock:
+            if document_id not in self._quarantined_documents:
+                return
+            self._rollback_document_publication(document_id)
+            self._quarantined_documents.discard(document_id)
 
     def get_review(self, document_id: str) -> ReviewRecord | None:
         return self._reviews.get(document_id)
