@@ -1,0 +1,29 @@
+{
+  "hpb": {
+    "raw_value": "120.00",
+    "normalized_value": "120.00",
+    "source": {"document_id": "synthetic-doc", "page": 1, "raw_text": "Synthetic HPB: 120.00"},
+    "extraction_status": "EXTRACTED"
+  },
+  "hpj": {
+    "raw_value": "210",
+    "normalized_value": "210",
+    "extraction_status": "EXTRACTED"
+  },
+  "tkdn_barang": {
+    "raw_value": "50%",
+    "normalized_value": "0.5",
+    "extraction_status": "EXTRACTED"
+  },
+  "tkdn_jasa": {
+    "raw_value": "50%",
+    "normalized_value": "0.5",
+    "extraction_status": "EXTRACTED"
+  },
+  "knb": {
+    "raw_value": "7",
+    "normalized_value": "7",
+    "extraction_status": "EXTRACTED"
+  },
+  "detected_vendor_name": "Synthetic Vendor"
+}

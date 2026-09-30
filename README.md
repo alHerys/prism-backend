@@ -67,3 +67,33 @@ amounts are allowed. Decimal capacity failures are explicit validation errors.
 The caller supplies the evaluation ID. Returned snapshots retain input, source
 reference, preference and policy information. HTTP endpoints, evaluator review,
 source parsing, storage, and export are not implemented by this domain package.
+
+## HEA boundary contracts
+
+`app.modules.hea.contracts.extraction` defines immutable Pydantic candidate
+schemas. The independently synthetic `examples/form_a5_payload.json` demonstrates
+extractor output only; its evidence is fictional and it is not a confirmed input.
+All five field slots are required even when a field is missing. Normalized
+numbers are finite decimal strings and percentages are ratios. Unreadable values
+retain raw text, a null normalized value, and a review status, never an assumed zero.
+
+`FormA5Extractor.extract(document_id=..., pdf_content=...)` is an async protocol
+in `contracts.ports`. It returns `FormA5ExtractionPayload`; the application wraps
+it in `FormA5ExtractionCandidate` with its own procurement/vendor/document IDs.
+Document provenance must match the envelope. No live extractor is implemented.
+
+`contracts.review` defines value-only `FormA5ReviewInput` and
+`ProcurementPreferenceInput` request schemas. They reject caller-supplied identity
+and confirmation fields. There are no default preference values.
+
+`contracts.mapping` maps internal `FormA5ReviewSnapshot` and
+`ProcurementPreferenceSnapshot` records to domain inputs only when their status
+is the internal `ReviewStatus.CONFIRMED` enum. Neither a candidate nor a request
+schema can be passed to those mappers. Mapping preserves values as `Decimal`;
+financial validity is still enforced by domain calculation entrypoints.
+
+Constructing an internal snapshot does not prove evaluator confirmation. A later
+application workflow must own confirmation state and must never accept snapshots
+or caller status as request bodies. This package adds no confirmation workflow,
+HTTP routes, persistence, upload handling, provider integration, or correction
+history. Corrections must be retained by the later review workflow.
