@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
+from ..contracts.commands import EvaluateCommand
 from ..contracts.extraction import (
     A5_FIELDS,
     ExtractionStatus,
@@ -15,18 +16,33 @@ from ..contracts.extraction import (
     FormA5Identity,
     SourceLocation,
 )
-from ..contracts.review import FormA5ReviewInput
+from ..contracts.mapping import to_procurement_preferences, to_validated_form
+from ..contracts.review import (
+    FormA5ReviewInput,
+    FormA5ReviewSnapshot,
+    ProcurementPreferenceInput,
+    ProcurementPreferenceSnapshot,
+)
 from ..domain import (
+    EvaluationStatus,
+    ExcludedVendor,
     HEAValidationError,
+    ProcurementPreferences,
     ReviewStatus,
     ValidatedFormA5,
     ValidationIssue,
+    evaluate_vendors,
     validate_form_values,
+    validate_preference_values,
 )
 from .models import (
+    Confirmation,
     DraftFormA5Values,
+    EvaluationSnapshot,
     FieldCorrection,
     HEAApplicationError,
+    PreferenceRecord,
+    PreferenceRevision,
     Procurement,
     ReviewNotice,
     ReviewRecord,
@@ -236,3 +252,194 @@ class HEAService:
         except HEAValidationError as exc:
             return exc.issues
         return ()
+
+    def confirm_review(
+        self,
+        procurement_id: str,
+        document_id: str,
+        expected_revision: int,
+        verified_issue_ids: tuple[str, ...],
+    ) -> ReviewRecord:
+        with self.repository.transaction():
+            record = self._review(procurement_id, document_id)
+            _revision(expected_revision, record.revision)
+            validate_form_values(_form_values(record.candidate, record.values))
+            known = {notice.issue_id for notice in record.notices}
+            supplied = set(verified_issue_ids)
+            if len(supplied) != len(verified_issue_ids) or supplied - known:
+                raise HEAApplicationError("REVIEW_ACKNOWLEDGEMENT_INVALID")
+            if known - supplied:
+                raise HEAApplicationError("REVIEW_VERIFICATION_REQUIRED")
+            if record.review_status is ReviewStatus.CONFIRMED:
+                return record
+            # Store IDs in application notice order, independent of caller ordering.
+            verified = tuple(n.issue_id for n in record.notices)
+            updated = replace(
+                record,
+                review_status=ReviewStatus.CONFIRMED,
+                verified_issue_ids=verified,
+                confirmations=record.confirmations
+                + (Confirmation(record.revision, _now(), verified),),
+            )
+            self.repository.put_review(updated)
+            return updated
+
+    def get_preferences(self, procurement_id: str) -> PreferenceRecord:
+        with self.repository.transaction():
+            self._procurement(procurement_id)
+            return self.repository.get_preferences(procurement_id)
+
+    def save_preferences(
+        self,
+        procurement_id: str,
+        expected_revision: int,
+        values: ProcurementPreferenceInput,
+    ) -> PreferenceRecord:
+        if not isinstance(values, ProcurementPreferenceInput):
+            raise HEAApplicationError("PREFERENCE_INPUT_INVALID")
+        with self.repository.transaction():
+            self._procurement(procurement_id)
+            record = self.repository.get_preferences(procurement_id)
+            _revision(expected_revision, record.revision)
+            validate_preference_values(
+                ProcurementPreferences(
+                    procurement_id,
+                    Decimal(values.preferensi_barang),
+                    Decimal(values.preferensi_jasa),
+                    ReviewStatus.REVIEW_REQUIRED,
+                )
+            )
+            if values == record.values:
+                return record
+            revision = PreferenceRevision(record.revision + 1, values, _now())
+            updated = replace(
+                record,
+                revision=revision.revision,
+                values=values,
+                confirmation_status=ReviewStatus.REVIEW_REQUIRED,
+                history=record.history + (revision,),
+            )
+            self.repository.put_preferences(updated)
+            return updated
+
+    def confirm_preferences(
+        self, procurement_id: str, expected_revision: int
+    ) -> PreferenceRecord:
+        with self.repository.transaction():
+            self._procurement(procurement_id)
+            record = self.repository.get_preferences(procurement_id)
+            _revision(expected_revision, record.revision)
+            if record.values is None:
+                raise HEAApplicationError("PREFERENCES_REQUIRED", category="conflict")
+            validate_preference_values(
+                ProcurementPreferences(
+                    procurement_id,
+                    Decimal(record.values.preferensi_barang),
+                    Decimal(record.values.preferensi_jasa),
+                    ReviewStatus.REVIEW_REQUIRED,
+                )
+            )
+            if record.confirmation_status is ReviewStatus.CONFIRMED:
+                return record
+            updated = replace(
+                record,
+                confirmation_status=ReviewStatus.CONFIRMED,
+                confirmations=record.confirmations
+                + (Confirmation(record.revision, _now()),),
+            )
+            self.repository.put_preferences(updated)
+            return updated
+
+    def evaluate(
+        self, procurement_id: str, command: EvaluateCommand
+    ) -> EvaluationSnapshot:
+        if not isinstance(command, EvaluateCommand):
+            raise HEAApplicationError("EVALUATION_INPUT_INVALID")
+        with self.repository.transaction():
+            self._procurement(procurement_id)
+            selected = command.documents
+            ids = [d.document_id for d in selected]
+            if not ids or len(set(ids)) != len(ids):
+                raise HEAApplicationError("DOCUMENT_SELECTION_INVALID")
+            reviews = tuple(
+                self._review(procurement_id, d.document_id) for d in selected
+            )
+            vendor_ids = [r.candidate.vendor_id for r in reviews]
+            if len(set(vendor_ids)) != len(vendor_ids):
+                raise HEAApplicationError("DUPLICATE_VENDOR", category="conflict")
+            for document, review in zip(selected, reviews, strict=True):
+                _revision(document.expected_revision, review.revision)
+            preferences = self.repository.get_preferences(procurement_id)
+            _revision(command.expected_preferences_revision, preferences.revision)
+            if preferences.values is None:
+                raise HEAApplicationError("PREFERENCES_REQUIRED", category="conflict")
+            if preferences.confirmation_status is not ReviewStatus.CONFIRMED:
+                raise HEAApplicationError(
+                    "PREFERENCE_CONFIRMATION_REQUIRED", category="conflict"
+                )
+            mapped_preferences = to_procurement_preferences(
+                ProcurementPreferenceSnapshot(
+                    procurement_id,
+                    preferences.values,
+                    preferences.confirmation_status,
+                )
+            )
+            forms = []
+            unconfirmed = []
+            for review in reviews:
+                if review.review_status is not ReviewStatus.CONFIRMED:
+                    unconfirmed.append(
+                        ExcludedVendor(
+                            review.candidate.vendor_id,
+                            (
+                                ValidationIssue(
+                                    "CONFIRMATION_REQUIRED", "review_status"
+                                ),
+                            ),
+                        )
+                    )
+                    continue
+                forms.append(
+                    to_validated_form(
+                        FormA5ReviewSnapshot(
+                            FormA5Identity(
+                                **{
+                                    f: getattr(review.candidate, f)
+                                    for f in FormA5Identity.model_fields
+                                }
+                            ),
+                            FormA5ReviewInput(**review.values.model_dump()),
+                            review.review_status,
+                        )
+                    )
+                )
+            result = evaluate_vendors(_id(), procurement_id, forms, mapped_preferences)
+            excluded_by_vendor = {
+                e.vendor_id: e for e in (*result.excluded_vendors, *unconfirmed)
+            }
+            exclusions = tuple(
+                excluded_by_vendor[v] for v in vendor_ids if v in excluded_by_vendor
+            )
+            status = (
+                EvaluationStatus.NO_VALID_VENDORS
+                if not result.leaderboard
+                else EvaluationStatus.PARTIAL
+                if exclusions
+                else EvaluationStatus.COMPLETE
+            )
+            result = replace(result, status=status, excluded_vendors=exclusions)
+            snapshot = EvaluationSnapshot(
+                _now(), selected, preferences.revision, reviews, result
+            )
+            self.repository.put_evaluation(snapshot)
+            return snapshot
+
+    def get_evaluation(
+        self, procurement_id: str, evaluation_id: str
+    ) -> EvaluationSnapshot:
+        with self.repository.transaction():
+            self._procurement(procurement_id)
+            record = self.repository.get_evaluation(evaluation_id)
+            if record is None or record.result.procurement_id != procurement_id:
+                raise HEAApplicationError("RESOURCE_NOT_FOUND", category="not_found")
+            return record

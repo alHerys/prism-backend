@@ -2,15 +2,12 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated
 
-from pydantic import Field
-
+from ..contracts.commands import DocumentSelection
 from ..contracts.extraction import (
     ContractModel,
     DecimalString,
     FormA5ExtractionCandidate,
-    Identity,
     SourceLocation,
 )
 from ..contracts.review import ProcurementPreferenceInput
@@ -23,11 +20,6 @@ class DraftFormA5Values(ContractModel):
     tkdn_barang: DecimalString | None
     tkdn_jasa: DecimalString | None
     knb: DecimalString | None
-
-
-class DocumentSelection(ContractModel):
-    document_id: Identity
-    expected_revision: Annotated[int, Field(strict=True, ge=1)]
 
 
 @dataclass(frozen=True, slots=True)
