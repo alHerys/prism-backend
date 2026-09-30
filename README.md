@@ -44,3 +44,26 @@ credentials. Additional methods will be configured when feature APIs need them.
 
 Tests run without external providers, databases, or internal documents.
 Local environments, secrets, runtime files, and caches are excluded from Git.
+
+## HEA domain
+
+`app.modules.hea.domain` exposes `calculate_vendor` and `evaluate_vendors`.
+Inputs and results are frozen dataclasses; numeric input must be finite `Decimal`
+values, with percentages normalized to ratios from 0 to 1. Form data and the
+procurement-wide preference pair must explicitly have `CONFIRMED` status.
+Constructing an input object does not itself validate or confirm it.
+
+`SAMPLE_POLICY` is provisional and contains versioned thresholds, not preference
+values. Calculations use an isolated 50-digit Decimal context and round only the
+display amount to whole currency units using `ROUND_HALF_UP`. Rankings use the
+unquantized result. Exact ties share a rank (1, 1, 3) without a tiebreaker.
+
+`HEAValidationError.issues` provides field/error-code pairs. Group identity errors
+or invalid shared preferences/policy reject the evaluation. Invalid vendors are
+excluded with reasons; result status distinguishes `COMPLETE`, `PARTIAL`, and
+`NO_VALID_VENDORS`. Negative amounts are provisionally blocked; confirmed zero
+amounts are allowed. Decimal capacity failures are explicit validation errors.
+
+The caller supplies the evaluation ID. Returned snapshots retain input, source
+reference, preference and policy information. HTTP endpoints, evaluator review,
+source parsing, storage, and export are not implemented by this domain package.
