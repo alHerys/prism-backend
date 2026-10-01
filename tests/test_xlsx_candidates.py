@@ -484,3 +484,77 @@ def test_parser_version_for_source_run_provenance():
 
     assert PARSER_VERSION == "pd-xlsx-xml-v1"
     assert DeterministicWorkbookParser().parser_version == PARSER_VERSION
+
+
+@pytest.mark.parametrize("length", [100, 10000])
+@pytest.mark.parametrize("formula", [None, "1E100"])
+@pytest.mark.parametrize("trap", [True, False])
+def test_platform_exponent_limit_is_invalid_candidate_with_caller_context_unchanged(
+    length, formula, trap
+):
+    from decimal import InvalidOperation, localcontext
+
+    lexeme = "1e" + "9" * length
+    with localcontext() as context:
+        context.prec = 2
+        context.traps[InvalidOperation] = trap
+        context.clear_flags()
+        before = context.copy()
+        result = parse(fixture(item(price_xml=cell("F5", raw=lexeme, formula=formula))))
+        value = result.components[0].unit_price
+        assert value.raw_lexeme == lexeme
+        assert value.status == ValueStatus.INVALID
+        assert value.numeric_value is None
+        assert value.formula == formula
+        assert value.cache_freshness == ("UNVERIFIED" if formula else None)
+        assert context.prec == before.prec
+        assert context.traps == before.traps
+        assert context.flags == before.flags
+
+
+def test_exact_xml_and_text_prices_do_not_round_under_small_decimal_context():
+    from decimal import Inexact, Rounded, localcontext
+
+    with localcontext() as context:
+        context.prec = 2
+        context.traps[Inexact] = True
+        context.traps[Rounded] = True
+        context.clear_flags()
+        result = parse(fixture(item(5), item(6, price_xml=cell("F6", "Rp 1.234,50"))))
+        assert result.components[0].unit_price.numeric_value == Decimal(
+            "64.080000000000013"
+        )
+        assert result.components[2].unit_price.numeric_value == Decimal("1234.50")
+        assert not any(context.flags.values())
+
+
+@pytest.mark.parametrize(
+    "raw,status",
+    [
+        ("1e", ValueStatus.INVALID),
+        ("invalid", ValueStatus.INVALID),
+        ("NaN", ValueStatus.NONFINITE),
+        ("sNaN", ValueStatus.NONFINITE),
+        ("Infinity", ValueStatus.NONFINITE),
+    ],
+)
+@pytest.mark.parametrize("formula", [None, "F4"])
+@pytest.mark.parametrize("trap", [True, False])
+def test_invalid_and_nonfinite_values_preserve_status_under_caller_traps(
+    raw, status, formula, trap
+):
+    from decimal import InvalidOperation, localcontext
+
+    with localcontext() as context:
+        context.traps[InvalidOperation] = trap
+        context.clear_flags()
+        before = context.copy()
+        value = (
+            parse(fixture(item(price_xml=cell("F5", raw=raw, formula=formula))))
+            .components[0]
+            .unit_price
+        )
+        assert value.status == status
+        assert value.raw_lexeme == raw
+        assert value.numeric_value is None
+        assert context.traps == before.traps and context.flags == before.flags

@@ -4,7 +4,7 @@ import io
 import re
 import zipfile
 from dataclasses import fields, is_dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException, InvalidOperation, localcontext
 from hashlib import sha256
 
 from defusedxml import ElementTree
@@ -93,19 +93,21 @@ class Budget:
 
 
 def decimal_value(raw):
-    if raw is None or not NUMBER.fullmatch(raw):
-        try:
-            if raw is not None and not Decimal(raw).is_finite():
-                return ValueStatus.NONFINITE, None
-        except InvalidOperation:
-            pass
+    if raw is None:
         return ValueStatus.INVALID, None
-    value = Decimal(raw)
-    return (
-        (ValueStatus.NUMERIC, value)
-        if value.is_finite()
-        else (ValueStatus.NONFINITE, None)
-    )
+    try:
+        # String construction ignores precision but platform exponent limits can
+        # signal InvalidOperation. Isolate traps/flags from the caller context.
+        with localcontext() as context:
+            context.traps[InvalidOperation] = True
+            value = Decimal(raw)
+    except DecimalException:
+        return ValueStatus.INVALID, None
+    if not value.is_finite():
+        return ValueStatus.NONFINITE, None
+    if not NUMBER.fullmatch(raw):
+        return ValueStatus.INVALID, None
+    return ValueStatus.NUMERIC, value
 
 
 def text_money(text):
@@ -114,11 +116,11 @@ def text_money(text):
     if not cleaned:
         return ValueStatus.MISSING, None
     if re.fullmatch(r"[+-]?[0-9]+", cleaned):
-        return ValueStatus.NUMERIC, Decimal(cleaned)
+        return decimal_value(cleaned)
     if re.fullmatch(
         r"Rp\s*[+-]?(?:[0-9]{1,3}(?:\.[0-9]{3})+|[0-9]+)(?:,[0-9]{1,2})?", cleaned, re.I
     ):
-        return ValueStatus.NUMERIC, Decimal(
+        return decimal_value(
             re.sub(r"^Rp\s*", "", cleaned, flags=re.I)
             .replace(".", "")
             .replace(",", ".")
