@@ -360,3 +360,57 @@ identity mismatches and reused pairs/components reject the evaluation. All other
 invalid/unconfirmed components are excluded for review. Ratios remain Decimal
 values; future API boundaries should use safe scientific string representation
 rather than expanding arbitrary exponents into fixed-format strings.
+
+### Deterministic XLSX candidate parser (Package 8A)
+
+`DeterministicWorkbookParser.parse(document_id, xlsx_bytes)` returns frozen,
+provider-independent `WorkbookCandidates`. The caller supplies document identity;
+procurement/vendor ownership is not inferred from workbook titles or cells.
+The parser performs the same bounded structural validation as uploads, including
+required officeDocument/worksheet relationship types. External relationship
+metadata stays inert; no links are fetched and no formulas are recalculated.
+
+Every stored cell retains document ID, sheet ID/name, coordinate, XML type,
+raw `<v>` lexeme, text and formula where present. Numeric XML values become
+`Decimal` directly from that lexeme. Formula caches are always `UNVERIFIED`;
+only finite numeric caches have a numeric candidate. Missing/empty caches,
+text, errors, booleans and nonfinite values have distinct statuses. Formula
+text caches can supply unverified description/unit evidence but never numeric
+prices. Text prices accept plain integers or explicit `Rp` Indonesian grouping;
+other punctuation is ambiguous. Blank prices remain missing, distinct from zero.
+
+Supported layouts use semantic code/description/quantity/unit headers and
+multi-level unit-price/material/service headers. A merged two-column `VOLUME`
+header represents quantity plus unit in the supported BOQ layout. Parent price
+sets produce separate groups; totals and comparison output columns are not
+unit prices. Column letters, filenames, sheet names and item counts are not
+layout selectors. Merged inheritance is confined to headers; merged body cells
+are not populated. Nested description/code positions within the header's
+span retain their own cells. Section evidence, titles, subtotals, support and
+unclear rows remain distinct. Amount-only recap sheets are marked `RECAP`;
+unknown/conflicting layouts produce `UNSUPPORTED_LAYOUT`, not invented values.
+Each item can produce both material/service candidates, including missing prices.
+Source item/component IDs describe provenance and are not cross-document keys.
+All candidate review statuses are fixed `UNCONFIRMED`; this package adds no
+review workflow, confirmation, HTTP endpoints or calculation handoff.
+
+Injectable `ParserLimits` impose explicit demo capacity: 4,096 ZIP entries,
+50 MiB expanded, 10 MiB/entry, 32 sheets, 100,000 rows, 256 columns, 500,000
+cells, XML depth 128 and 1,000,000 nodes/part; 16 MiB aggregate extracted text,
+16 KiB/text value, 100,000 shared strings with 8 MiB shared text; 10,000 merged
+intervals/document without grid expansion; header search in the first 64 rows,
+header depth 8, and 1,000,000 cumulative merged containment/span comparisons;
+32 price groups, 20,000 item components and 16 MiB aggregate materialized
+text evidence. Repeated shared strings, metadata and section/header evidence
+are charged on every materialization, conservatively including retained cells
+and their sheet snapshots. Checks precede append/join/group construction.
+Capacity failures raise `TECHNICAL_CAPACITY_EXCEEDED` and return no partial
+workbook. Headers outside the search window are unsupported layout, not silently
+claimed as supported. These are demo technical capacities, not procurement rules.
+
+The shareable suite uses independent ZIP/XML fixtures. Original registered
+workbooks are verified only by a local harness outside Git, including every
+raw cell lexeme, cache status, source coordinate and retained price group.
+The observed row counts in that verification are evidence for those sources,
+not runtime parsing rules. Local reference verification is candidate extraction;
+it does not constitute evaluator confirmation or financial evaluation.
