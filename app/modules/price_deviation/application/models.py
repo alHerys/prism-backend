@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from ..contracts import WorkbookCandidates
 from ..contracts.matching import MatchingCandidates
-from ..domain.models import Category, EvaluationResult
+from ..domain.models import Category, EvaluationResult, SourceReference, ValidationIssue
 
 
 class PDError(ValueError):
@@ -42,6 +42,7 @@ class Notice:
     selection_revision: int
     pair_revision: int | None
     run_ids: tuple[str, ...]
+    sources: tuple[SourceReference, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +90,7 @@ class ReviewVersion:
     selection: Selection | None
     pairs: tuple[PairRecord, ...]
     notices: tuple[Notice, ...]
+    verified_source_issue_ids: tuple[str, ...]
     saved_at: datetime
 
 
@@ -106,6 +108,15 @@ class Exclusion:
     pair_id: str
     category: Category | None
     code: str
+    issues: tuple[ValidationIssue, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class UnpairedEndpoint:
+    component_id: str
+    document_id: str
+    category: Category
+    endpoint: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,8 +128,11 @@ class EvaluationSnapshot:
     selection: Selection
     runs: tuple[SourceRun, ...]
     pairs: tuple[PairRecord, ...]
+    source_notices: tuple[Notice, ...]
+    verified_source_issue_ids: tuple[str, ...]
     result: EvaluationResult
     exclusions: tuple[Exclusion, ...]
+    unpaired: tuple[UnpairedEndpoint, ...]
     counts: tuple[CategoryCounts, ...]
     pending_source_review_count: int
     status: str

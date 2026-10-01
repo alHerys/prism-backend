@@ -8,6 +8,8 @@ from ..contracts.matching import (
     MatchingError,
     MatchStatus,
     MatchSuggestion,
+    comparison,
+    text,
 )
 
 
@@ -17,18 +19,6 @@ class MatchingLimits:
     references: int = 100_000
     components_per_document: int = 20_000
     groups_per_document: int = 32
-
-
-def normalized(value):
-    return " ".join((value or "").casefold().split())
-
-
-def text(evidence):
-    return normalized(evidence.text) if evidence is not None else ""
-
-
-def context(component):
-    return tuple(text(e) for e in component.section_context)
 
 
 class MatchingBudget:
@@ -45,37 +35,6 @@ class MatchingBudget:
         self.comparisons += 1
         if self.comparisons > self.limits.comparisons:
             raise MatchingError("TECHNICAL_CAPACITY_EXCEEDED")
-
-
-def comparison(oe, bid):
-    notices = []
-    if text(oe.code) and text(bid.code) and text(oe.code) != text(bid.code):
-        notices.append("CODE_MISMATCH")
-    if text(oe.description) != text(bid.description):
-        notices.append("DESCRIPTION_MISMATCH")
-    if text(oe.unit) != text(bid.unit):
-        notices.append("UNIT_MISMATCH")
-    if not text(oe.unit) or not text(bid.unit):
-        notices.append("UNIT_MISSING")
-    if context(oe) != context(bid):
-        notices.append("SECTION_MISMATCH")
-    oq = oe.quantity.numeric_value if oe.quantity else None
-    bq = bid.quantity.numeric_value if bid.quantity else None
-    if oq is not None and bq is not None and oq != bq:
-        notices.append("QUANTITY_MISMATCH")
-    elif oq is None or bq is None:
-        notices.append("QUANTITY_UNRESOLVED")
-    consistent = not any(
-        n in notices
-        for n in (
-            "CODE_MISMATCH",
-            "DESCRIPTION_MISMATCH",
-            "UNIT_MISMATCH",
-            "UNIT_MISSING",
-            "SECTION_MISMATCH",
-        )
-    )
-    return consistent, tuple(notices)
 
 
 class ConservativeComponentMatcher:

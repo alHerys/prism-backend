@@ -67,3 +67,42 @@ def test_value_validation_does_not_require_or_establish_confirmation():
         "ZERO_OE_PROVISIONAL"
     )
     assert validate_component_values(None, Decimal("NaN"))[1].code == "NONFINITE_VALUE"
+
+
+def test_concurrent_reader_sees_previous_valid_overlay_during_fault(monkeypatch):
+    from threading import Event, Thread
+
+    repo = InMemoryPDRepository()
+    previous = SessionRecord("s", "p", "v", ())
+    repo.publish(previous)
+    wrote, release = Event(), Event()
+    failures = []
+
+    def failed_put(record):
+        repo._records["s"] = record
+        wrote.set()
+        assert release.wait(2)
+        raise RuntimeError("Fault after write")
+
+    def failed_restore(*args):
+        raise RuntimeError("Fault during restore")
+
+    def writer():
+        try:
+            repo.publish(replace(previous, revision=2))
+        except PDError as error:
+            failures.append(error.code)
+
+    monkeypatch.setattr(repo, "put", failed_put)
+    monkeypatch.setattr(repo, "_restore", failed_restore)
+    thread = Thread(target=writer)
+    thread.start()
+    try:
+        assert wrote.wait(2)
+        assert repo.get("s") is previous
+    finally:
+        release.set()
+        thread.join(2)
+    assert not thread.is_alive()
+    assert failures == ["SESSION_PUBLICATION_FAILED"]
+    assert repo.get("s") is previous
