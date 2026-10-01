@@ -149,6 +149,12 @@ def parse_fragments(
     if len(formulas) != 1:
         return missing_outcome(document_id, "UNSUPPORTED_LAYOUT")
     formula = formulas[0]
+    if not any(
+        row.y > formula.y
+        and re.sub(r"\s+", "", row.text).casefold().startswith("forma5")
+        for row in rows
+    ):
+        return missing_outcome(document_id, "UNSUPPORTED_LAYOUT")
     if formula is None:
         return missing_outcome(document_id, "UNSUPPORTED_LAYOUT")
     anchors = {}
@@ -200,6 +206,12 @@ def parse_fragments(
     if not left_rules:
         return missing_outcome(document_id, "UNSUPPORTED_LAYOUT")
     a_left = max(left_rules)
+    right_rules = [
+        x for x, bottom, top in rules if x > d and bottom <= formula.y <= top
+    ]
+    if not right_rules:
+        return missing_outcome(document_id, "UNSUPPORTED_LAYOUT")
+    d_right = min(right_rules)
     found = {field: [] for field in A5_FIELDS}
     subtotal_rows = []
     combined = []
@@ -230,9 +242,7 @@ def parse_fragments(
             found[fields[0]].append(
                 (_cell(row, boundaries[1], boundaries[2]), row, False)
             )
-            found[fields[1]].append(
-                (_cell(row, boundaries[2], float("inf")), row, True)
-            )
+            found[fields[1]].append((_cell(row, boundaries[2], d_right), row, True))
             subtotal_rows.append(row)
         if re.match(r"^b\.?komponenbukanbiaya", label):
             found["knb"].append((_cell(row, boundaries[1], boundaries[2]), row, False))

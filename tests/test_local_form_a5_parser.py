@@ -14,7 +14,7 @@ from app.modules.hea.infrastructure.pdf_worker import (
     extract_pdf,
 )
 
-RULES = tuple((x, 500, 690) for x in (270, 360, 450, 540))
+RULES = tuple((x, 500, 690) for x in (270, 360, 450, 540, 630))
 
 
 def parse_fragments(document_id, fragments):
@@ -341,3 +341,14 @@ def test_separate_identical_pdf_text_operations_are_not_one_number():
     outcome = extract_pdf("fictional", synthetic_pdf(fragments))
     assert outcome.payload.hpb.normalized_value is None
     assert outcome.payload.hpj.normalized_value == "1000"
+
+
+def test_percentage_outside_table_border_is_not_a_value():
+    fragments = tuple(
+        Fragment(700 if f.x == 570 and f.y == 610 else f.x, f.y, f.text)
+        for f in table_fragments()
+    )
+    assert (
+        parse_fragments("fictional", fragments).payload.tkdn_barang.normalized_value
+        is None
+    )
