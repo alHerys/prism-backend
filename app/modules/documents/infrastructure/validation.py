@@ -198,7 +198,9 @@ def _internal_target(source: str, target: str) -> str:
     return path
 
 
-def _relationships(root: Element, source: str, parts: set[str]) -> dict[str, str]:
+def _relationships(
+    root: Element, source: str, parts: set[str]
+) -> dict[str, tuple[str, str]]:
     if root.tag != f"{{{REL_NS}}}Relationships":
         _reject()
     result = {}
@@ -221,7 +223,7 @@ def _relationships(root: Element, source: str, parts: set[str]) -> dict[str, str
         destination = _internal_target(source, target)
         if destination not in parts:
             _reject()
-        result[ident] = destination
+        result[ident] = (kind, destination)
     return result
 
 
@@ -306,7 +308,9 @@ def _validate_xlsx(content: bytes, limits: ValidationLimits) -> None:
                     "" if name == "_rels/.rels" else name.replace("/_rels/", "/")[:-5]
                 )
                 relationships[name] = _relationships(root, source, names)
-        if "xl/workbook.xml" not in relationships["_rels/.rels"].values():
+        if (f"{DOC_REL_NS}/officeDocument", "xl/workbook.xml") not in relationships[
+            "_rels/.rels"
+        ].values():
             _reject()
         workbook = xml_parts["xl/workbook.xml"]
         if workbook.tag != f"{{{SHEET_NS}}}workbook":
@@ -320,8 +324,11 @@ def _validate_xlsx(content: bytes, limits: ValidationLimits) -> None:
         destinations = set()
         for sheet in sheets:
             reference = sheet.get(f"{{{DOC_REL_NS}}}id", "")
-            destination = relationships["xl/_rels/workbook.xml.rels"].get(reference)
-            if destination is None or destination in destinations:
+            relation = relationships["xl/_rels/workbook.xml.rels"].get(reference)
+            if relation is None or relation[0] != f"{DOC_REL_NS}/worksheet":
+                _reject()
+            destination = relation[1]
+            if destination in destinations:
                 _reject()
             destinations.add(destination)
             if overrides.get(destination) != WORKSHEET_TYPE:

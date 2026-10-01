@@ -379,3 +379,14 @@ def test_worksheet_count_bound_before_deep_read(monkeypatch):
     monkeypatch.setattr(zipfile.ZipFile, "open", must_not_read)
     with pytest.raises(DocumentError, match="DOCUMENT_LIMIT_EXCEEDED"):
         validate_content(content, "xlsx", ValidationLimits())
+
+
+@pytest.mark.parametrize(
+    "part,kind",
+    [("_rels/.rels", "officeDocument"), ("xl/_rels/workbook.xml.rels", "worksheet")],
+)
+def test_required_relationship_type_cannot_be_spoofed(part, kind):
+    parts = workbook_parts(external=True)
+    parts[part] = parts[part].replace(f"/{kind}", "/unrelated")
+    with pytest.raises(DocumentError, match="DOCUMENT_UNREADABLE"):
+        validate_content(make_xlsx(parts), "xlsx", ValidationLimits())
