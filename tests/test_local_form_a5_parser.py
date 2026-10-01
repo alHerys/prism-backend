@@ -292,3 +292,12 @@ def test_form_is_unsupported_but_image_is_inert():
     assert len(list(bounded_operations([(["/Logo"], b"Do")], resources, {}, []))) == 1
     with pytest.raises(UnsupportedForm):
         list(bounded_operations([(["/Form"], b"Do")], resources, {}, []))
+
+
+def test_numeric_token_cap_is_technical_failure():
+    fragments = tuple(
+        Fragment(f.x, f.y, "9" * 65 if f.y == 610 and f.x == 480 else f.text)
+        for f in table_fragments()
+    )
+    with pytest.raises(BudgetExceeded):
+        parse_fragments("synthetic", fragments)

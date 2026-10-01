@@ -13,6 +13,7 @@ from pypdf._text_extraction._layout_mode._text_state_manager import TextStateMan
 from pypdf.generic import ArrayObject, ContentStream, DictionaryObject, StreamObject
 
 from .local_parser import Fragment, missing_outcome, parse_fragments
+from .parser_limits import BudgetExceeded
 
 MIB = 1024 * 1024
 CONFIGURATION = {
@@ -29,10 +30,6 @@ CONFIGURATION = {
     "xform_maximum_invocations_per_extraction": 50,
     "jbig2dec_binary": None,
 }
-
-
-class BudgetExceeded(ValueError):
-    pass
 
 
 class UnsupportedForm(ValueError):

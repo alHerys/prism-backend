@@ -6,6 +6,7 @@ from decimal import Decimal, localcontext
 
 from ..contracts.diagnostics import ExtractionNote, ExtractionOutcome
 from ..contracts.extraction import A5_FIELDS, FormA5ExtractionPayload, SourceLocation
+from .parser_limits import BudgetExceeded
 
 FIELD_LABELS = {
     "hpb": "I BARANG Sub Jumlah / Total c",
@@ -266,7 +267,7 @@ def parse_fragments(
             continue
         raw, row, percent = matches[0]
         if len(raw) > 64:
-            return missing_outcome(document_id, "NUMERIC_TOKEN_LIMIT_EXCEEDED")
+            raise BudgetExceeded
         source = SourceLocation(
             document_id=document_id,
             page=1,
