@@ -37,9 +37,12 @@ def identity():
 
 
 class PDService:
-    def __init__(self, repository, documents, owners, parser, matcher):
+    def __init__(
+        self, repository, documents, owners, parser, matcher, *, notice_limit=100_000
+    ):
         self.repository, self.documents, self.owners = repository, documents, owners
         self.parser, self.matcher = parser, matcher
+        self.notice_limit = notice_limit
 
     def _session(self, p, s):
         record = self.repository.get(s)
@@ -258,7 +261,7 @@ class PDService:
             )
         )
 
-    def _pair_notices(self, record, pair, oe, bid, ambiguous):
+    def _pair_notices(self, record, pair, oe, bid, ambiguous, remaining):
         _, codes = comparison(oe, bid)
         codes = set(codes)
         if oe.candidate_id in ambiguous or bid.candidate_id in ambiguous:
@@ -278,6 +281,8 @@ class PDService:
         )
         if any(e.formula is not None for e in evidence):
             codes.add("FORMULA_CACHE_UNVERIFIED")
+        if len(codes) > remaining:
+            raise PDError("TECHNICAL_CAPACITY_EXCEEDED", 503)
         sources = tuple(
             SourceReference(e.document_id, f"{e.sheet_id}!{e.coordinate}")
             for e in evidence
@@ -299,6 +304,9 @@ class PDService:
                     ambiguous.update(suggestion.oe_candidate_ids)
                     ambiguous.update(suggestion.bid_candidate_ids)
             seen_ids, seen_oe, seen_bid, pairs = set(), set(), set(), []
+            remaining = self.notice_limit - len(old.notices)
+            if remaining < 0:
+                raise PDError("TECHNICAL_CAPACITY_EXCEEDED", 503)
             for item in command.pairs:
                 oe, bid = (
                     oe_map.get(item.oe_component_id),
@@ -352,6 +360,9 @@ class PDService:
                     item.values.oe_unit_price,
                     item.values.bid_unit_price,
                 ):
+                    if len(previous.notices) > remaining:
+                        raise PDError("TECHNICAL_CAPACITY_EXCEEDED", 503)
+                    remaining -= len(previous.notices)
                     pairs.append(previous)
                     continue
                 pair = PairRecord(
@@ -361,11 +372,13 @@ class PDService:
                     confirmations=previous.confirmations if previous else (),
                 )
                 pair = replace(
-                    pair, notices=self._pair_notices(old, pair, oe, bid, ambiguous)
+                    pair,
+                    notices=self._pair_notices(
+                        old, pair, oe, bid, ambiguous, remaining
+                    ),
                 )
+                remaining -= len(pair.notices)
                 pairs.append(pair)
-            if sum(len(pair.notices) for pair in pairs) + len(old.notices) > 100_000:
-                raise PDError("TECHNICAL_CAPACITY_EXCEEDED", 503)
             if tuple(pairs) == old.pairs:
                 return old
             return self._updated(old, pairs=tuple(pairs))

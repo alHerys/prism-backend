@@ -70,6 +70,21 @@ def install_error_handlers(application: FastAPI) -> None:
             "verified_issue_ids",
             "documents",
             "document_id",
+            "s",
+            "vendor_id",
+            "oe_document_id",
+            "bid_document_id",
+            "oe_group_id",
+            "bid_group_id",
+            "selection",
+            "pairs",
+            "pair_id",
+            "pair_ids",
+            "oe_component_id",
+            "bid_component_id",
+            "category",
+            "oe_unit_price",
+            "bid_unit_price",
         }
         issues = []
         for error in exc.errors():

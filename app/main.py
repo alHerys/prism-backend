@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from app.core.config import Settings
 from app.core.document_owners import HEAOwnerDirectory
 from app.core.hea_extraction import HEAExtractionService
+from app.core.json_ingress import BoundedJSONCommands
 from app.modules.documents.api.router import router as documents_router
 from app.modules.documents.application.service import DocumentService
 from app.modules.documents.contracts import DocumentError
@@ -21,6 +22,16 @@ from app.modules.hea.contracts.diagnostics import DiagnosticFormA5Extractor
 from app.modules.hea.infrastructure.local_extractor import LocalTextFormA5Extractor
 from app.modules.hea.infrastructure.local_parser import PARSER_VERSION
 from app.modules.hea.infrastructure.memory import InMemoryHEARepository
+from app.modules.price_deviation.api.router import router as pd_router
+from app.modules.price_deviation.application.models import PDError
+from app.modules.price_deviation.application.service import PDService
+from app.modules.price_deviation.infrastructure.matching import (
+    ConservativeComponentMatcher,
+)
+from app.modules.price_deviation.infrastructure.memory import InMemoryPDRepository
+from app.modules.price_deviation.infrastructure.xlsx_parser import (
+    DeterministicWorkbookParser,
+)
 
 
 class HealthResponse(BaseModel):
@@ -76,6 +87,32 @@ def create_app(
             },
         )
 
+    application.state.pd_service = PDService(
+        InMemoryPDRepository(),
+        application.state.document_service,
+        HEAOwnerDirectory(application.state.hea_service),
+        DeterministicWorkbookParser(),
+        ConservativeComponentMatcher(),
+    )
+
+    @application.exception_handler(PDError)
+    async def pd_error(request, exc):
+        return JSONResponse(
+            status_code=exc.status,
+            content={
+                "error": {
+                    "code": exc.code,
+                    "message": "The Price Deviation command was rejected.",
+                    "issues": [
+                        {"code": issue.code, "field": issue.field}
+                        for issue in exc.issues
+                    ],
+                }
+            },
+        )
+
+    application.include_router(pd_router)
+    application.add_middleware(BoundedJSONCommands)
     application.include_router(hea_router)
     application.include_router(documents_router)
     application.add_middleware(

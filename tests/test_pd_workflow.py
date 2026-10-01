@@ -567,3 +567,26 @@ def test_evaluation_publication_failure_preserves_prior_results_and_blocks_write
     pd.repository.repair(record.session_id)
     assert pd.get(p, record.session_id) is previous
     assert confirmed(pd, p, previous) is previous
+
+
+def test_notice_capacity_checked_before_notice_construction(workflow, monkeypatch):
+    pd, p, initial, upload, _ = workflow
+    bid = upload(DocumentRole.VENDOR_BID, quantity="3", unit="kg")
+    record = pd.create(
+        p,
+        CreateSession(
+            vendor_id=initial.vendor_id,
+            oe_document_id=initial.runs[0].document_id,
+            bid_document_id=bid.document_id,
+        ),
+    )
+    record = selected(pd, p, record)
+    pd.notice_limit = 1
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Notice was allocated beyond the remaining capacity")
+
+    monkeypatch.setattr(pd, "_notice", forbidden)
+    with pytest.raises(PDError, match="TECHNICAL_CAPACITY_EXCEEDED"):
+        reviewed(pd, p, record)
+    assert pd.get(p, record.session_id) is record

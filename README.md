@@ -1,6 +1,6 @@
 # PRISM Backend
 
-Minimal local API baseline using Python 3.14 and FastAPI.
+Local HEA and Price Deviation demo API using Python 3.14 and FastAPI.
 
 ## Setup
 
@@ -444,3 +444,120 @@ Index candidates are traversed incrementally, with capacity checked before each
 comparison/reference insertion. Capacity errors raise `TECHNICAL_CAPACITY_EXCEEDED`
 without partial suggestions, truncation or replacement with `UNMATCHED`. This
 package intentionally provides no automatic confirmation or domain-input mapper.
+
+## Price Deviation review API (Package 8B)
+
+The parser and matching suggestions remain unconfirmed candidates. The API now
+provides an explicit reviewed workflow using temporary per-application state.
+Create procurement/vendor identities through the existing HEA resource routes,
+then upload an `OE` XLSX without a vendor and a `VENDOR_BID` XLSX with its vendor.
+Both sources must belong to the selected procurement; the bid must belong to the
+session's vendor. Source roles and ownership are resolved from stored metadata.
+
+The prefix is `/price-deviation/procurements/{p}/sessions`:
+
+| Method and suffix | Command / behavior |
+| --- | --- |
+| `POST` | `vendor_id`, `oe_document_id`, `bid_document_id`; parse both sources and create revision 1 with no group selected |
+| `GET /{s}` | Session record, source availability, selected unpaired component IDs/counts and price validation issues |
+| `PUT /{s}/selection` | `expected_revision` and exact OE/bid document/group IDs; selection is required even for a single group |
+| `PUT /{s}/review` | `expected_revision`, complete `pairs` array; omitted active pairs are removed |
+| `POST /{s}/confirm` | `expected_revision`, exact active `selection`, `pair_ids`, `verified_issue_ids` |
+| `POST /{s}/evaluations` | `expected_revision`; save an immutable result snapshot |
+| `GET /{s}/evaluations/{e}` | Retrieve the saved snapshot |
+
+Create/evaluate return 201; review, selection, confirmation and reads return 200.
+Session responses wrap state in `record`; use its returned revisions and IDs.
+[Synthetic command examples](examples/price_deviation_requests.json) show the
+wire shapes. Replace every placeholder with IDs returned by this application.
+Examples are independent synthetic numbers, not internal reference data.
+
+Each reviewed pair supplies `oe_component_id`, `bid_component_id`, `category`
+(`MATERIAL` or `SERVICE`) and `values` containing `oe_unit_price` and
+`bid_unit_price` as finite decimal strings or null. For new pairs omit `pair_id`;
+for retained pairs include their returned active ID. Historical, foreign or
+invented pair IDs are rejected. Components must belong to the active groups and
+category, and an endpoint cannot be reused. Null prices remain reviewable but
+cannot be confirmed. Confirmation uses the public pure value validator, without
+fabricating a confirmed domain object. Zero OE and negative prices retain the
+existing provisional domain treatment; valid zero bid is distinct from missing.
+
+Revisions use compare-and-swap. Exact no-ops retain revision/history, including
+idempotent reconfirmation. Changing decimal representation (`110` to `110.0`),
+values or pair identity increments that pair's revision and invalidates its
+confirmation. Other unchanged pairs retain confirmation. Source/group selection
+changes increment session and selection revisions, clear active pairs and
+invalidate all active confirmations. Removed/re-added pairs receive new IDs.
+Previous sources, raw candidates, reviewed strings, corrections, notices,
+acknowledgements and results remain in immutable history. Session/run/pair/notice/
+evaluation UUIDs are application generated; there is no authenticated evaluator
+identity in this local demo.
+
+Pair notices identify source cells and require explicit acknowledgements for
+quantity/unit mismatches, ambiguous suggestions and unverified formula caches
+used in identity, context or prices. This approves comparability; it performs no
+unit conversion and establishes no cache freshness. Structure/unclear-row source
+notices bind their exact originating run and locations. Source acknowledgement
+resolves the review requirement while retaining the diagnostic. Historical or
+duplicate notice IDs cannot acknowledge a new revision.
+
+Evaluation maps only confirmed active pairs into the unchanged `pd-demo-v1`
+Decimal calculation. Pair exclusions, unpaired OE endpoints and unpaired bid
+endpoints are recorded separately. Category `component_unresolved_count` is the
+sum of those three counts; paired endpoints are not counted again as unpaired.
+`pending_source_review_count` counts mandatory noncomponent source notices
+separately. The application status is `COMPLETE` when at least one component was
+calculated with no unresolved component or pending source review; `PARTIAL` when
+some were calculated with remaining work; otherwise `NO_VALID_COMPONENTS`.
+The pure domain result remains separately available in `result`. Unselected
+groups stay traceable but do not contribute to these counts or calculations.
+There is no vendor-wide deviation classification or HEA ranking in this module.
+
+Every response Decimal, including raw XML evidence and quantities, is explicitly
+encoded recursively as a JSON string. Financial strings are never encoded as
+JSON floats. Source bytes/hash/role/ownership are rechecked immediately before
+publishing new runs; parsing occurs outside session locks. Verified stored runs
+remain usable for review/calculation after source cleanup, with `CLEANED`
+availability shown. A new parse/replacement requires available source bytes.
+Cleanup and subsequent corrections never alter saved results.
+
+Each command publishes one frozen session record. If writing or compensation
+fails, the exact previous valid session remains readable through a recovery
+overlay; writes return 503 until targeted internal repair restores that record.
+A failed newly created session remains absent. This is single-process temporary
+storage, not database durability or a production audit service.
+
+### Bounded commands and repeatable synthetic verification
+
+Only the PD JSON command routes currently use the reusable ingress guard. It
+counts actual streamed bytes before JSON decoding: at most 8 MiB, lexical depth
+32, and 250,000 structural/primitive/string tokens, with escaped strings handled
+as strings. A JSON numeric literal has at most 4,300 characters including signs,
+decimal points and exponents; a lower active Python integer-decoder capacity is
+also respected. The framework performs full JSON syntax decoding once after
+these checks. Upload and empty extraction routes retain their existing ingress.
+
+Before decimal conversion, financial strings are bounded to 1,024 characters;
+IDs to 128 characters; pair and pair-ID arrays to 20,000; acknowledgement arrays
+to 100,000. Oversize arrays fail before item validation/tuple materialization.
+Budgets are technical demo constraints, not business price limits, and never
+truncate candidates or requests. Errors use the shared safe envelope: 404 for
+missing/foreign resources, 409 for stale revisions or source/group/confirmation
+conflicts, 413 for oversized bodies, 422 for invalid schema/values/mapping/
+acknowledgements or lexical budgets, and 503 for parser/repository capacity or
+publication failures. No raw document values, internal paths or exception text
+are reflected in these errors or added to application logs. CORS is unchanged.
+
+```sh
+.venv/bin/python -m pytest -q tests/test_pd_api.py tests/test_pd_workflow.py tests/test_json_ingress.py tests/test_pd_state.py
+```
+
+These tests upload independently constructed XLSX bytes, invoke the real parser,
+explicitly choose groups, review/correct values, perform **SIMULATED** evaluator
+confirmation and verify immutable financial results. They also exercise exact
+110% classification, exclusions, provenance, CAS, recovery and ingress controls.
+They contact no provider and require no internal documents. Test confirmation
+does not constitute evaluator approval. Original-source/reference verification
+remains outside Git; frontend acceptance and Package 11 final demo verification
+are separate. Novita compatibility, enterprise authentication, persistence,
+negotiation processing and Excel export remain unimplemented/unverified here.

@@ -1,0 +1,42 @@
+{
+  "create_session": {
+    "vendor_id": "RETURNED_VENDOR_UUID",
+    "oe_document_id": "RETURNED_OE_DOCUMENT_UUID",
+    "bid_document_id": "RETURNED_BID_DOCUMENT_UUID"
+  },
+  "select_sources": {
+    "expected_revision": 1,
+    "oe_document_id": "RETURNED_OE_DOCUMENT_UUID",
+    "bid_document_id": "RETURNED_BID_DOCUMENT_UUID",
+    "oe_group_id": "RETURNED_OE_GROUP_ID",
+    "bid_group_id": "RETURNED_BID_GROUP_ID"
+  },
+  "save_review": {
+    "expected_revision": 2,
+    "pairs": [
+      {
+        "oe_component_id": "RETURNED_OE_COMPONENT_ID",
+        "bid_component_id": "RETURNED_BID_COMPONENT_ID",
+        "category": "MATERIAL",
+        "values": {
+          "oe_unit_price": "100",
+          "bid_unit_price": "110.000000000000000001"
+        }
+      }
+    ]
+  },
+  "confirm_review": {
+    "expected_revision": 3,
+    "selection": {
+      "oe_document_id": "RETURNED_OE_DOCUMENT_UUID",
+      "bid_document_id": "RETURNED_BID_DOCUMENT_UUID",
+      "oe_group_id": "RETURNED_OE_GROUP_ID",
+      "bid_group_id": "RETURNED_BID_GROUP_ID"
+    },
+    "pair_ids": ["RETURNED_ACTIVE_PAIR_UUID"],
+    "verified_issue_ids": ["RETURNED_REQUIRED_NOTICE_UUID"]
+  },
+  "evaluate": {
+    "expected_revision": 4
+  }
+}
