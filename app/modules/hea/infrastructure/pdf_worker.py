@@ -39,13 +39,16 @@ class UnsupportedForm(ValueError):
 class BoundedTextStateManager(TextStateManager):
     """Charge decoded fragments before the pinned helper retains them."""
 
-    def __init__(self):
+    def __init__(self, identities=None):
         super().__init__()
+        self.identities = identities if identities is not None else {}
+        self.groups = {}
         self.characters = 0
         self.fragments = 0
 
     def text_state_params(self, value=b""):
         result = super().text_state_params(value)
+        self.groups[id(result)] = self.identities.get("_current")
         self.characters += len(result.text)
         self.fragments += 1
         if self.characters > 64 * 1024 or self.fragments > 5000:
@@ -89,6 +92,7 @@ def bounded_operations(operations, resources, identities, rules):
             x, y, width, height = map(float, operands)
             if abs(width) <= 2 and abs(height) >= 8:
                 rules.append((x + width / 2, min(y, y + height), max(y, y + height)))
+        identities["_current"] = count
         strings = []
         if operator == b"Tj":
             strings = [operands[0]]
@@ -208,7 +212,7 @@ def extract_pdf(document_id: str, content: bytes):
                 rules,
             )
         )
-        manager = BoundedTextStateManager()
+        manager = BoundedTextStateManager(identities)
         fragments = []
         characters = 0
         for operands, operator in operations:
@@ -239,7 +243,7 @@ def extract_pdf(document_id: str, content: bytes):
                                 text.ty,
                                 text.text,
                                 text.displaced_tx,
-                                identities.get(id(text.value)),
+                                manager.groups.get(id(text)),
                             )
                         )
             elif operator == b"Tf":

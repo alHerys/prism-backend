@@ -80,7 +80,7 @@ def table_fragments(locale="comma-group", *, repeated=False):
     return tuple(Fragment(x, y, text) for y, cells in rows for x, text in cells)
 
 
-def synthetic_pdf(fragments=None, pages=1):
+def synthetic_pdf(fragments=None, pages=1, font_size=9):
     writer = PdfWriter()
     page = writer.add_blank_page(width=650, height=800)
     font = DictionaryObject(
@@ -103,7 +103,7 @@ def synthetic_pdf(fragments=None, pages=1):
             fragment.text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
         )
         operations.append(
-            f"BT /F1 9 Tf 1 0 0 1 {fragment.x} {fragment.y} Tm ({text}) Tj ET"
+            f"BT /F1 {font_size} Tf 1 0 0 1 {fragment.x} {fragment.y} Tm ({text}) Tj ET"
         )
     stream = DecodedStreamObject()
     stream.set_data("\n".join(operations).encode("ascii"))
@@ -301,3 +301,43 @@ def test_numeric_token_cap_is_technical_failure():
     )
     with pytest.raises(BudgetExceeded):
         parse_fragments("synthetic", fragments)
+
+
+def test_actual_required_font_and_form_streams_contribute_to_aggregate():
+    from pypdf.generic import ArrayObject
+
+    def stream():
+        item = DecodedStreamObject()
+        item.set_data(b"x" * 1024 * 1024)
+        return item
+
+    fonts = DictionaryObject(
+        {
+            NameObject("/FontFile"): stream(),
+            NameObject("/ToUnicode"): stream(),
+            NameObject("/Encoding"): stream(),
+        }
+    )
+    form = stream()
+    form[NameObject("/Subtype")] = NameObject("/Form")
+    page = DictionaryObject(
+        {
+            NameObject("/Contents"): ArrayObject([stream()]),
+            NameObject("/Resources"): DictionaryObject(
+                {
+                    NameObject("/Font"): DictionaryObject({NameObject("/F1"): fonts}),
+                    NameObject("/XObject"): DictionaryObject({NameObject("/F2"): form}),
+                }
+            ),
+        }
+    )
+    with pytest.raises(BudgetExceeded):
+        RequiredStreams().visit(page)
+
+
+def test_separate_identical_pdf_text_operations_are_not_one_number():
+    fragments = tuple(f for f in table_fragments() if not (f.x == 480 and f.y == 610))
+    fragments += (Fragment(480, 610, "12"), Fragment(493, 610, "12"))
+    outcome = extract_pdf("fictional", synthetic_pdf(fragments))
+    assert outcome.payload.hpb.normalized_value is None
+    assert outcome.payload.hpj.normalized_value == "1000"
