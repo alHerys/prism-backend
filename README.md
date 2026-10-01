@@ -414,3 +414,33 @@ raw cell lexeme, cache status, source coordinate and retained price group.
 The observed row counts in that verification are evidence for those sources,
 not runtime parsing rules. Local reference verification is candidate extraction;
 it does not constitute evaluator confirmation or financial evaluation.
+
+`PARSER_VERSION = "pd-xlsx-xml-v1"` identifies this local parser's semantic
+layout rules and source-reading behavior for later source-run provenance.
+It is a technical version, separate from domain calculation policy.
+
+### Explicit-group structural matching (Package 8A)
+
+`ConservativeComponentMatcher.suggest(oe, bid, *, oe_group_id, bid_group_id)`
+requires both group IDs even for single-group sources. Foreign/missing selections
+fail. Unselected groups remain in the immutable sources and their IDs are retained
+in `MatchingCandidates`. Category-separated code and description indexes generate
+potential IDs; exact description, optional code, unit and section consistency can
+narrow suggestions. IDs and row numbers never serve as cross-document match keys.
+No synonyms, quantity tolerance, unit conversion or score winner is inferred.
+
+Suggestions contain candidate ID tuples and `MATCHED` (one consistent suggestion),
+`AMBIGUOUS` or `UNMATCHED`, with fixed `UNCONFIRMED` review status. Reused bid
+candidates across multiple OE components remain ambiguous. Quantity differences
+and unresolved quantities remain notices even on a unique structural suggestion;
+unit/code/description/section conflicts remain visible and require review.
+Bid-only components remain explicit unmatched suggestions. Missing prices do not
+turn a structural suggestion into financial input.
+
+Injectable `MatchingLimits` allow at most 1,000,000 pair comparisons and 100,000
+stored candidate references per invocation, including indexes and intermediate
+candidate sets; 20,000 source components and 32 groups per input are also checked.
+Index candidates are traversed incrementally, with capacity checked before each
+comparison/reference insertion. Capacity errors raise `TECHNICAL_CAPACITY_EXCEEDED`
+without partial suggestions, truncation or replacement with `UNMATCHED`. This
+package intentionally provides no automatic confirmation or domain-input mapper.

@@ -31,6 +31,7 @@ from ..contracts import (
 from ..domain.models import Category
 from .parser_limits import ParserLimits
 
+PARSER_VERSION = "pd-xlsx-xml-v1"
 NS = f"{{{SHEET_NS}}}"
 NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z")
 CODE = re.compile(r"(?:[0-9]+(?:\.[0-9]+)*|[A-Z]+[0-9]+(?:[.-][0-9]+)*)\Z", re.I)
@@ -134,6 +135,8 @@ def column_name(column):
 
 
 class DeterministicWorkbookParser:
+    parser_version = PARSER_VERSION
+
     def __init__(self, limits=None):
         self.limits = limits or ParserLimits()
 

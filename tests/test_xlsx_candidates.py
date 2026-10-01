@@ -477,3 +477,10 @@ def test_conflicting_description_headers_do_not_select_first():
     result = parse(make_xlsx(parts))
     assert result.sheets[0].layout_status == "UNSUPPORTED_LAYOUT"
     assert result.components == ()
+
+
+def test_parser_version_for_source_run_provenance():
+    from app.modules.price_deviation.infrastructure.xlsx_parser import PARSER_VERSION
+
+    assert PARSER_VERSION == "pd-xlsx-xml-v1"
+    assert DeterministicWorkbookParser().parser_version == PARSER_VERSION
