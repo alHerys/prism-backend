@@ -7,8 +7,10 @@ from pydantic import BaseModel
 
 from app.core.config import Settings
 from app.core.document_owners import HEAOwnerDirectory
+from app.core.errors import ErrorResponse
 from app.core.hea_extraction import HEAExtractionService
 from app.core.json_ingress import BoundedJSONCommands
+from app.core.unexpected_errors import UnexpectedErrorBoundary
 from app.modules.documents.api.router import router as documents_router
 from app.modules.documents.application.service import DocumentService
 from app.modules.documents.contracts import DocumentError
@@ -54,7 +56,11 @@ def create_app(
         finally:
             application.state.document_service.close()
 
-    application = FastAPI(title=settings.app_name, lifespan=lifespan)
+    application = FastAPI(
+        title=settings.app_name,
+        lifespan=lifespan,
+        responses={500: {"model": ErrorResponse}},
+    )
     application.state.hea_service = (
         hea_service if hea_service is not None else HEAService(InMemoryHEARepository())
     )
@@ -115,6 +121,7 @@ def create_app(
     application.add_middleware(BoundedJSONCommands)
     application.include_router(hea_router)
     application.include_router(documents_router)
+    application.add_middleware(UnexpectedErrorBoundary)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
