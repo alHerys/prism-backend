@@ -19,7 +19,7 @@ platforms have not been verified. For runtime dependencies only, install
 ## Run
 
 ```sh
-.venv/bin/python -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000 --reload
+.venv/bin/python -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
 `GET /health` returns `200` with `{"status":"ok"}`. This is an application
@@ -80,7 +80,8 @@ retain raw text, a null normalized value, and a review status, never an assumed 
 `FormA5Extractor.extract(document_id=..., pdf_content=...)` is an async protocol
 in `contracts.ports`. It returns `FormA5ExtractionPayload`; the application wraps
 it in `FormA5ExtractionCandidate` with its own procurement/vendor/document IDs.
-Document provenance must match the envelope. No live extractor is implemented.
+Document provenance must match the envelope. The real local PDF adapter is
+implemented; external Novita/provider compatibility remains unverified.
 
 `contracts.review` defines value-only `FormA5ReviewInput` and
 `ProcurementPreferenceInput` request schemas. They reject caller-supplied identity
@@ -106,7 +107,8 @@ identity. Authentication is not implemented for the local demo.
 
 Internal application ingress allocates document references and binds extractor
 payloads to them. Document upload now exists separately, as described below;
-there is no HTTP candidate ingress or real extractor/provider. An allocated
+there is no public candidate injection endpoint. Local PDF and XLSX extraction
+is implemented; external AI provider compatibility remains unverified. An allocated
 reference with `candidate_available=false` may be an internal placeholder or an
 uploaded source awaiting extraction. Check document metadata for stored bytes.
 Fake extraction exists only in tests.
@@ -141,8 +143,8 @@ preference and selected document revisions. Changes advance revision and cancel
 active confirmation/notice verification. Identical text is a no-op; `"1"` and
 `"1.0"` are different representations. Repeat confirmation is idempotent. Known
 ambiguity, vendor-name differences and supplied subtotal findings require explicit
-notice verification; verification cannot waive invalid financial values. No PDF
-subtotal detector is implemented.
+notice verification; verification cannot waive invalid financial values. The local PDF parser reports subtotal discrepancies within its supported layout;
+it is not a general detector for arbitrary PDF layouts.
 
 Evaluations explicitly select document IDs, at most one per vendor; a newer
 document is never chosen automatically. Confirmed preferences apply to all selected
@@ -161,9 +163,9 @@ input and Pydantic context. Document/financial payloads are not logged.
 ### Try and verify
 
 Start with the Run command above and open `/docs`. Creating a procurement/vendor
-and saving/confirming preferences is available. Document review still requires
-later upload/extraction integration; there is no runtime fake or candidate injection
-endpoint. [`examples/hea_review_requests.json`](examples/hea_review_requests.json)
+and saving/confirming preferences is available. Upload a source and invoke its
+local extraction route before reviewing the candidate. There is no runtime fake
+or public candidate injection endpoint. [`examples/hea_review_requests.json`](examples/hea_review_requests.json)
 contains fictional commands; replace its document UUID with a registered ID.
 
 The complete review → confirmation → evaluation → correction → new evaluation
@@ -529,7 +531,8 @@ storage, not database durability or a production audit service.
 
 ### Bounded commands and repeatable synthetic verification
 
-Only the PD JSON command routes currently use the reusable ingress guard. It
+The explicitly identified HEA and PD JSON command routes use the reusable ingress
+guard. It
 counts actual streamed bytes before JSON decoding: at most 8 MiB, lexical depth
 32, and 250,000 structural/primitive/string tokens, with escaped strings handled
 as strings. A JSON numeric literal has at most 4,300 characters including signs,
@@ -558,6 +561,41 @@ confirmation and verify immutable financial results. They also exercise exact
 110% classification, exclusions, provenance, CAS, recovery and ingress controls.
 They contact no provider and require no internal documents. Test confirmation
 does not constitute evaluator approval. Original-source/reference verification
-remains outside Git; frontend acceptance and Package 11 final demo verification
-are separate. Novita compatibility, enterprise authentication, persistence,
+remains outside Git; frontend acceptance is separate. Novita compatibility, enterprise authentication, persistence,
 negotiation processing and Excel export remain unimplemented/unverified here.
+
+
+### Run the synthetic backend demo
+
+```sh
+.venv/bin/python scripts/backend_demo.py --output /tmp/prism-synthetic-demo.json
+```
+
+The CLI creates independent fictional PDF/XLSX documents in temporary storage,
+uses `create_app` and its actual local parsers, and drives upload, extraction,
+review, correction, explicit **SIMULATED** confirmation, calculation and saved
+result retrieval through HTTP. It requires no provider or internal source files.
+It verifies HEA vendor association/rank, manual preferences, stale revisions and
+immutable results; PD checks explicit groups, reordered rows, ambiguous candidates,
+separate material/service prices, 110% boundaries, zero/missing values, unresolved
+components and reuse of one OE for two vendors. Simulation is not evaluator approval.
+
+Run the server as one process without reload for a review session. Restarting
+loses the in-memory procurement, review, confirmation and evaluation state.
+Before demonstrating another source, verify its upload hash, parser provenance,
+selected document/group, every reviewed correction and required notice, then
+confirm explicitly and inspect exclusions alongside the saved result. Formula
+caches remain unverified for freshness.
+
+Unexpected failures return a static 500 error envelope before response start.
+After a response starts, an unexpected failure aborts the transport with a fresh
+constant exception; no second response is sent. Expected errors retain their
+existing handlers and CORS headers. A response failure after successful publication
+does not undo committed state. This is a backend demo boundary, not production
+authentication, durable storage or a production security certification.
+
+HEA command names are bounded to 256 characters, financial strings to 1,024,
+document arrays to 20,000 and acknowledgements to 100,000 before nested conversion.
+Shared extraction and financial domain contracts retain their existing limits.
+Strict UTF-8 validation precedes JSON decoding; raw uploads and empty extraction
+commands retain their separate handling.
