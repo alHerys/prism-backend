@@ -79,10 +79,10 @@ def test_actual_stream_cap_before_downstream_and_stop_consumption(declared):
     assert seen[0]["status"] == 413
 
 
-def test_scoped_guard_does_not_read_upload_hea_or_empty_extraction():
+def test_scoped_guard_does_not_read_upload_or_empty_extraction():
     for path in (
         "/documents/procurements/p",
-        "/hea/procurements",
+        "/health",
         "/hea/procurements/p/documents/d/extract",
     ):
         seen = []

@@ -4,6 +4,7 @@ from typing import Annotated
 
 from pydantic import BeforeValidator, Field, StringConstraints
 
+from app.core.command_limits import bounded_items, wire_money
 from app.modules.hea.contracts.extraction import ContractModel, DecimalString
 
 from ..domain.models import Category
@@ -11,21 +12,6 @@ from ..domain.models import Category
 Identifier = Annotated[
     str, StringConstraints(strict=True, min_length=1, max_length=128)
 ]
-
-
-def wire_money(value):
-    if not isinstance(value, str) or len(value) > 1024:
-        raise ValueError("Expected a bounded decimal string")
-    return value
-
-
-def bounded_items(limit):
-    def validate(value):
-        if not isinstance(value, (list, tuple)) or len(value) > limit:
-            raise ValueError("Command array exceeds its technical capacity")
-        return value
-
-    return BeforeValidator(validate)
 
 
 Money = Annotated[DecimalString, Field(max_length=1024), BeforeValidator(wire_money)]

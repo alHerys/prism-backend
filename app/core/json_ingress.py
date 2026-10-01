@@ -20,6 +20,24 @@ def is_pd_json_command(scope):
     return scope["method"] == expected
 
 
+HEA_COMMANDS = (
+    ("POST", re.compile(r"^/hea/procurements$")),
+    ("POST", re.compile(r"^/hea/procurements/[^/]+/vendors$")),
+    ("PUT", re.compile(r"^/hea/procurements/[^/]+/documents/[^/]+/review$")),
+    ("POST", re.compile(r"^/hea/procurements/[^/]+/documents/[^/]+/confirm$")),
+    ("PUT", re.compile(r"^/hea/procurements/[^/]+/preferences$")),
+    ("POST", re.compile(r"^/hea/procurements/[^/]+/preferences/confirm$")),
+    ("POST", re.compile(r"^/hea/procurements/[^/]+/evaluations$")),
+)
+
+
+def is_json_command(scope):
+    return is_pd_json_command(scope) or any(
+        scope["method"] == method and pattern.fullmatch(scope["path"]) is not None
+        for method, pattern in HEA_COMMANDS
+    )
+
+
 class JSONLimitError(ValueError):
     def __init__(self, code, status):
         self.code, self.status = code, status
@@ -114,7 +132,7 @@ class BoundedJSONCommands:
             max_depth,
             max_tokens,
         )
-        self.predicate = predicate or is_pd_json_command
+        self.predicate = predicate or is_json_command
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or not self.predicate(scope):
