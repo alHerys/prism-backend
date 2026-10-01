@@ -1,7 +1,10 @@
+import asyncio
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
+
+from app.modules.documents.contracts import DocumentError
 
 from ..application.models import (
     EvaluationSnapshot,
@@ -106,3 +109,41 @@ def evaluate(p: UUID, command: EvaluateCommand, service: Service):
 @router.get("/procurements/{p}/evaluations/{e}", response_model=EvaluationSnapshot)
 def get_evaluation(p: UUID, e: UUID, service: Service):
     return service.get_evaluation(str(p), str(e))
+
+
+@router.post(
+    "/procurements/{p}/documents/{d}/extract",
+    response_model=ReviewResponse,
+    status_code=201,
+    responses={503: {"model": ErrorResponse}},
+)
+async def extract_document(p: UUID, d: UUID, request: Request, service: Service):
+    async for chunk in request.stream():
+        if chunk:
+            raise DocumentError("EXTRACTION_BODY_MUST_BE_EMPTY", 422)
+    operation = asyncio.create_task(
+        request.app.state.hea_extraction_service.extract(str(p), str(d))
+    )
+
+    stopping = asyncio.Event()
+
+    async def disconnected():
+        while not stopping.is_set():
+            if await request.is_disconnected():
+                raise asyncio.CancelledError
+            await asyncio.sleep(0.05)
+
+    watcher = asyncio.create_task(disconnected())
+    try:
+        done, _ = await asyncio.wait(
+            (operation, watcher), return_when=asyncio.FIRST_COMPLETED
+        )
+        if watcher in done:
+            raise asyncio.CancelledError
+        return _view(service, await operation)
+    finally:
+        stopping.set()
+        for task in (operation, watcher):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(operation, watcher, return_exceptions=True)

@@ -24,6 +24,7 @@ class InMemoryHEARepository:
         self._preferences: dict[str, PreferenceRecord] = {}
         self._evaluations: dict[str, EvaluationSnapshot] = {}
         self._quarantined_documents: set[str] = set()
+        self._quarantined_reviews: set[str] = set()
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -96,7 +97,31 @@ class InMemoryHEARepository:
             self._quarantined_documents.discard(document_id)
 
     def get_review(self, document_id: str) -> ReviewRecord | None:
+        if document_id in self._quarantined_reviews:
+            return None
         return self._reviews.get(document_id)
+
+    def _rollback_review_publication(self, document_id: str) -> None:
+        self._reviews.pop(document_id, None)
+
+    @contextmanager
+    def review_publication(self, document_id: str) -> Iterator[None]:
+        with self._lock:
+            if document_id in self._reviews or document_id in self._quarantined_reviews:
+                raise RuntimeError("Review publication unavailable")
+            try:
+                yield
+            except BaseException:
+                self._quarantined_reviews.add(document_id)
+                self._rollback_review_publication(document_id)
+                self._quarantined_reviews.discard(document_id)
+                raise
+
+    def repair_review_publication(self, document_id: str) -> None:
+        with self._lock:
+            if document_id in self._quarantined_reviews:
+                self._rollback_review_publication(document_id)
+                self._quarantined_reviews.discard(document_id)
 
     def put_review(self, record: ReviewRecord) -> None:
         self._reviews[record.candidate.source_document_id] = record

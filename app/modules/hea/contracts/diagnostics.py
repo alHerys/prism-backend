@@ -1,6 +1,6 @@
 """Optional immutable diagnostics; the original extractor protocol stays unchanged."""
 
-from typing import Protocol
+from typing import Literal, Protocol
 
 from pydantic import Field
 
@@ -8,7 +8,13 @@ from .extraction import ContractModel, FormA5ExtractionPayload, SourceLocation
 
 
 class ExtractionNote(ContractModel):
-    code: str = Field(max_length=64)
+    code: Literal[
+        "SUBTOTAL_MISMATCH",
+        "SUBTOTAL_UNREADABLE",
+        "TEXT_NOT_AVAILABLE",
+        "UNSUPPORTED_LAYOUT",
+        "UNSUPPORTED_FORM_USAGE",
+    ]
     field: str = Field(max_length=32)
     source: SourceLocation | None = None
 

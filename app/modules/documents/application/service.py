@@ -1,7 +1,7 @@
 """Owned upload publication and trace-preserving explicit source cleanup."""
 
 import hashlib
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from threading import RLock
@@ -149,6 +149,14 @@ class DocumentService:
             ):
                 raise DocumentError("DOCUMENT_CONTENT_INTEGRITY_FAILED", 409)
             return content
+
+    @contextmanager
+    def source_guard(self, procurement_id: str, document_id: str):
+        """Revalidate actual immutable source while holding the publication lock."""
+        with self._lock:
+            record = self._record(procurement_id, document_id)
+            content = self.read_content(procurement_id, document_id)
+            yield record, content
 
     def cleanup(self, procurement_id: str, document_id: str) -> DocumentMetadata:
         """Internal explicit cleanup; retain all source identities and review traces."""

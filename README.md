@@ -275,7 +275,7 @@ It removes source bytes and retains a `CLEANED` metadata tombstone with ID/hash,
 ownership and timestamps. Repeated cleanup is idempotent; unlink failure returns
 503 and leaves AVAILABLE. HEA references, review history and evaluation snapshots
 are retained. A cleaned source cannot be reread for extraction. No public source
-download, delete, status-setting or extraction endpoint exists. Graceful application
+download, delete or status-setting endpoint exists. Graceful application
 shutdown attempts cleanup of its own sources/session only. Crash termination may
 leave files behind: after confirming a process is stopped, an operator may remove
 that exact generated session directory. Never bulk-delete arbitrary runtime paths.
@@ -285,3 +285,55 @@ loses all records. Runtime files are not persistence and must not be relied upon
 after restart. Production retention, auth, malware scanning and durable audits
 remain deferred. Default tests build fictional PDF and OOXML ZIP fixtures without
 reading internal project documents.
+
+
+### Local Form A5 extraction
+
+After uploading a `FORM_A5` PDF, call the generated UUID with an empty body:
+
+```sh
+curl --request POST \
+  'http://127.0.0.1:8000/hea/procurements/PROCUREMENT_UUID/documents/DOCUMENT_UUID/extract'
+```
+
+This returns a review candidate (201), never evaluator confirmation. Financial
+calculations still require explicit review and preference confirmation. Five
+fields are read from a recognized one-page Form A5 table: I/II `Sub Jumlah`, cost
+column c (`Total`), TKDN column d, and section B `Komponen Bukan Biaya`. Section C
+quoted price is excluded from KNB. Actual table rules, coherent unique headings,
+title and sections bind the cells; overlapping or independent numeric fragments
+are not joined. Recognized comma-group/dot-decimal and dot-group/comma-decimal
+layouts preserve raw evidence. No OCR, format guessing, formula execution, external
+fetch, provider or macro execution occurs. Unknown layouts, scans and admitted
+multipage documents create five missing fields plus a required review notice.
+Invoked PDF Form XObjects are unsupported; logo Image XObjects remain inert.
+Exact subtotal discrepancies become notices, including a difference of one unit.
+
+The review record includes an immutable extraction run ID, source ID/hash, parser
+version, UTC start/end, diagnostic notes and initial candidate revision. Corrections
+preserve this run. Registered vendor identity remains application owned; a detected
+name mismatch requires review. A second candidate returns 409. Foreign/missing
+sources return 404; cleaned/changed sources and mismatched identities return 409;
+wrong roles and nonempty streamed request bodies return 422. Technical parser caps
+return `EXTRACTION_LIMIT_EXCEEDED` without publishing a candidate or run. Unexpected
+adapter failures and malformed output use sanitized errors. Publication rereads
+actual source bytes under the document lock before the HEA CAS. Candidate and run
+are one immutable record; failure rolls back only the new review, quarantines it
+if compensation fails, and preserves uploaded identity, metadata and old snapshots.
+`repair_review_publication(document_id)` is an internal scoped repair operation.
+
+Each app permits one active worker and zero waiting requests (503
+`EXTRACTION_CAPACITY_BUSY`). A fresh child has a seven-second wall timeout including
+spawn, CPU soft/hard limits of five/six seconds, and RSS checks every 50 ms using
+`/bin/ps`; observed RSS above 256 MiB terminates it. Polling is not a hard memory cap.
+Monitor failure is fail-closed. Cancellation/disconnect kills and reaps the child.
+Decoded streams are limited to 1 MiB each, combined content/array output to 2 MiB,
+and required text/font/form streams to an explicit 4 MiB aggregate. Recovery input
+is 256 KiB; LZW/run-length/JBIG2/image buffers are 1 MiB; JBIG2 external decoding is
+disabled. Page-tree entries/depth are 100/10, XForm invocations 50, operation count
+20000 and traversal depth 20. Extraction admits at most ten structural pages;
+only one-page recognized layouts are read. Text caps are 65536 characters, 500
+lines, 4096 characters per line and 5000 fragments; numeric tokens are 64 characters,
+source evidence 1024, child JSON output 128 KiB before parsing. Limits are technical
+safety bounds, not procurement rules. The pinned pypdf positioned adapter remains
+infrastructure only; the existing async PDF-byte extractor port stays unchanged.

@@ -408,7 +408,7 @@ def test_openapi_contains_contracts_and_no_upload_or_candidate_endpoint(api_flow
         for path in schema["paths"]
         if path.startswith("/hea/") or path == "/health"
     }
-    assert len(hea_paths) == 10  # health + nine distinct HEA paths
+    assert len(hea_paths) == 11  # health + ten HEA paths including extraction
     assert "ConfirmReviewCommand" in schema["components"]["schemas"]
     for operations in schema["paths"].values():
         for operation in operations.values():
@@ -434,6 +434,12 @@ def test_documented_synthetic_requests_satisfy_public_contracts():
         "confirm_preferences": ConfirmPreferencesCommand,
         "evaluate": EvaluateCommand,
     }
+    extract = examples.pop("extract_uploaded_form_a5")
+    assert extract["method"] == "POST" and extract["body"] is None
+    assert extract["path"] == (
+        "/hea/procurements/PROCUREMENT_UUID/documents/UPLOADED_FORM_A5_UUID/extract"
+    )
+    assert "REVIEW_REQUIRED" in extract["requires"]
     assert examples.keys() == models.keys()
     for name, model in models.items():
         model.model_validate(examples[name])

@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from app.core.config import Settings
 from app.core.document_owners import HEAOwnerDirectory
+from app.core.hea_extraction import HEAExtractionService
 from app.modules.documents.api.router import router as documents_router
 from app.modules.documents.application.service import DocumentService
 from app.modules.documents.contracts import DocumentError
@@ -16,6 +17,9 @@ from app.modules.documents.infrastructure.validation import StructuralContentVal
 from app.modules.hea.api.errors import install_error_handlers
 from app.modules.hea.api.router import router as hea_router
 from app.modules.hea.application.service import HEAService
+from app.modules.hea.contracts.diagnostics import DiagnosticFormA5Extractor
+from app.modules.hea.infrastructure.local_extractor import LocalTextFormA5Extractor
+from app.modules.hea.infrastructure.local_parser import PARSER_VERSION
 from app.modules.hea.infrastructure.memory import InMemoryHEARepository
 
 
@@ -28,6 +32,7 @@ def create_app(
     *,
     hea_service: HEAService | None = None,
     document_service: DocumentService | None = None,
+    form_a5_extractor: DiagnosticFormA5Extractor | None = None,
 ) -> FastAPI:
     settings = settings if settings is not None else Settings()
 
@@ -49,6 +54,13 @@ def create_app(
         LocalSourceStorage(settings.upload_root),
         StructuralContentValidator(),
         max_upload_bytes=settings.max_upload_bytes,
+    )
+
+    application.state.hea_extraction_service = HEAExtractionService(
+        application.state.document_service,
+        application.state.hea_service,
+        form_a5_extractor or LocalTextFormA5Extractor(),
+        PARSER_VERSION,
     )
 
     @application.exception_handler(DocumentError)

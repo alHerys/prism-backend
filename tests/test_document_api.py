@@ -230,7 +230,9 @@ def test_cors_header_and_openapi_binary_schema(document_client):
         == "binary"
     )
     assert all(
-        "candidate" not in path and "extract" not in path for path in schema["paths"]
+        "candidate" not in path and "extract" not in path
+        for path in schema["paths"]
+        if path.startswith("/documents/")
     )
 
 

@@ -41,6 +41,7 @@ from .models import (
     DraftFormA5Values,
     EvaluationSnapshot,
     EvaluationSummary,
+    ExtractionRun,
     FieldCorrection,
     HEAApplicationError,
     PreferenceRecord,
@@ -153,6 +154,7 @@ class HEAService:
         payload: FormA5ExtractionPayload,
         *,
         subtotal_sources: tuple[SourceLocation | None, ...] = (),
+        extraction_run: ExtractionRun | None = None,
     ) -> ReviewRecord:
         """Bind provider-independent payload to an allocated application identity.
 
@@ -198,6 +200,18 @@ class HEAService:
                 notices.append(
                     ReviewNotice(_id(), "SUBTOTAL_MISMATCH", "subtotal", source)
                 )
+            if extraction_run is not None:
+                if extraction_run.document_id != document_id:
+                    raise HEAApplicationError("CANDIDATE_PROVENANCE_INVALID")
+                for note in extraction_run.notes:
+                    if (
+                        note.source is not None
+                        and note.source.document_id != document_id
+                    ):
+                        raise HEAApplicationError("CANDIDATE_PROVENANCE_INVALID")
+                    notices.append(
+                        ReviewNotice(_id(), note.code, note.field, note.source)
+                    )
             values = DraftFormA5Values(
                 **{f: getattr(payload, f).normalized_value for f in A5_FIELDS}
             )
@@ -208,6 +222,7 @@ class HEAService:
                 ReviewStatus.REVIEW_REQUIRED,
                 tuple(notices),
                 (ReviewRevision(1, values, _now()),),
+                extraction_run=extraction_run,
             )
             self.repository.put_review(record)
             return record

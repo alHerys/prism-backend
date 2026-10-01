@@ -1,23 +1,47 @@
 {
-  "create_procurement": {"name": "Synthetic procurement"},
-  "create_vendor": {"name": "Synthetic vendor"},
+  "create_procurement": {
+    "name": "Synthetic procurement"
+  },
+  "create_vendor": {
+    "name": "Synthetic vendor"
+  },
   "save_review": {
     "expected_revision": 1,
     "values": {
-      "hpb": "120.00", "hpj": "210", "tkdn_barang": "0.5",
-      "tkdn_jasa": "0.5", "knb": "7"
+      "hpb": "120.00",
+      "hpj": "210",
+      "tkdn_barang": "0.5",
+      "tkdn_jasa": "0.5",
+      "knb": "7"
     }
   },
-  "confirm_review_without_notices": {"expected_revision": 1, "verified_issue_ids": []},
+  "confirm_review_without_notices": {
+    "expected_revision": 1,
+    "verified_issue_ids": []
+  },
   "save_preferences": {
     "expected_revision": 0,
-    "values": {"preferensi_barang": "0.4", "preferensi_jasa": "0.1"}
+    "values": {
+      "preferensi_barang": "0.4",
+      "preferensi_jasa": "0.1"
+    }
   },
-  "confirm_preferences": {"expected_revision": 1},
+  "confirm_preferences": {
+    "expected_revision": 1
+  },
   "evaluate": {
     "expected_preferences_revision": 1,
     "documents": [
-      {"document_id": "00000000-0000-4000-8000-000000000001", "expected_revision": 1}
+      {
+        "document_id": "00000000-0000-4000-8000-000000000001",
+        "expected_revision": 1
+      }
     ]
+  },
+  "extract_uploaded_form_a5": {
+    "method": "POST",
+    "path": "/hea/procurements/PROCUREMENT_UUID/documents/UPLOADED_FORM_A5_UUID/extract",
+    "body": null,
+    "requires": "Empty HTTP body; application-owned uploaded FORM_A5 UUID; result remains REVIEW_REQUIRED"
   }
 }

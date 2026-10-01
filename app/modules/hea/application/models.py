@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from ..contracts.commands import DocumentSelection
+from ..contracts.diagnostics import ExtractionNote
 from ..contracts.extraction import (
     ContractModel,
     DecimalString,
@@ -67,6 +68,18 @@ class Confirmation:
 
 
 @dataclass(frozen=True, slots=True)
+class ExtractionRun:
+    run_id: str
+    document_id: str
+    source_sha256: str
+    parser_version: str
+    started_at: datetime
+    completed_at: datetime
+    notes: tuple[ExtractionNote, ...]
+    candidate_revision: int = 1
+
+
+@dataclass(frozen=True, slots=True)
 class ReviewRecord:
     candidate: FormA5ExtractionCandidate
     revision: int
@@ -76,6 +89,7 @@ class ReviewRecord:
     history: tuple[ReviewRevision, ...]
     confirmations: tuple[Confirmation, ...] = ()
     verified_issue_ids: tuple[str, ...] = ()
+    extraction_run: ExtractionRun | None = None
 
 
 @dataclass(frozen=True, slots=True)
