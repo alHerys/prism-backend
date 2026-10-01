@@ -60,8 +60,20 @@ def _component_issues(component: MatchedComponent) -> list[ValidationIssue]:
     # Unconfirmed candidates never enter numeric validation or arithmetic.
     if issues:
         return issues
-    for field in ("oe_unit_price", "bid_unit_price"):
-        value = getattr(component, field)
+    return list(
+        validate_component_values(component.oe_unit_price, component.bid_unit_price)
+    )
+
+
+def validate_component_values(
+    oe_unit_price, bid_unit_price
+) -> tuple[ValidationIssue, ...]:
+    """Validate prices without confirmation, source checks or arithmetic."""
+    issues = []
+    for field, value in (
+        ("oe_unit_price", oe_unit_price),
+        ("bid_unit_price", bid_unit_price),
+    ):
         if value is None:
             issues.append(ValidationIssue("REQUIRED_FIELD_MISSING", field))
         elif not isinstance(value, Decimal):
@@ -72,7 +84,7 @@ def _component_issues(component: MatchedComponent) -> list[ValidationIssue]:
             issues.append(ValidationIssue("NEGATIVE_PRICE_PROVISIONAL", field))
         elif field == "oe_unit_price" and value.is_zero():
             issues.append(ValidationIssue("ZERO_OE_PROVISIONAL", field))
-    return issues
+    return tuple(issues)
 
 
 def _context(precision: int, *, exact: bool = False) -> Context:
