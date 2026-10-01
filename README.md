@@ -337,3 +337,26 @@ lines, 4096 characters per line and 5000 fragments; numeric tokens are 64 charac
 source evidence 1024, child JSON output 128 KiB before parsing. Limits are technical
 safety bounds, not procurement rules. The pinned pypdf positioned adapter remains
 infrastructure only; the existing async PDF-byte extractor port stays unchanged.
+
+### Price Deviation domain
+
+`app.modules.price_deviation.domain.calculation.evaluate_components` accepts
+immutable `MatchedComponent` pairs with stable item identities, material/service
+category, document source locators, Decimal unit prices and explicit evaluator
+confirmation. It returns an immutable input/policy/result snapshot and separate
+category counts. Unresolved components never count as not timpang.
+
+For example, confirmed OE `Decimal("100")` and bid `Decimal("110")` are not
+timpang; bid `Decimal("110.01")` is timpang. Classification compares exact
+`10 * bid > 11 * OE`, independently of the 50-digit rounded reporting ratio and
+percentage against OE. Caller Decimal context does not affect either operation.
+The provisional `pd-demo-v1` policy excludes zero OE and blocks negative prices;
+confirmed zero bid with positive OE is valid. Numeric capacity failures are
+structured exclusions, with no financial values embedded in issues.
+
+This domain does not parse documents, match items, convert units, set quantity
+tolerances, rank vendors, or decide vendor-wide classification. Missing identities,
+identity mismatches and reused pairs/components reject the evaluation. All other
+invalid/unconfirmed components are excluded for review. Ratios remain Decimal
+values; future API boundaries should use safe scientific string representation
+rather than expanding arbitrary exponents into fixed-format strings.
