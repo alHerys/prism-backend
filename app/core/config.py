@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -8,6 +8,12 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="PRISM_", env_file=".env", extra="ignore"
     )
+
+    # Explicit aliases keep provider configuration outside frontend/runtime contracts.
+    gemini_api_key: SecretStr = Field(
+        default=SecretStr(""), validation_alias="GEMINI_API_KEY"
+    )
+    document_ai_model: str = Field(default="", validation_alias="DOCUMENT_AI_MODEL")
 
     app_name: str = "PRISM API"
     cors_origins: list[str] = ["http://localhost:5173"]

@@ -599,3 +599,26 @@ document arrays to 20,000 and acknowledgements to 100,000 before nested conversi
 Shared extraction and financial domain contracts retain their existing limits.
 Strict UTF-8 validation precedes JSON decoding; raw uploads and empty extraction
 commands retain their separate handling.
+
+## Experimental Form A5 vendor intake
+
+`POST /form-a5/extractions` accepts one PDF as a raw `application/pdf` body with
+an `X-Document-Filename` header containing its percent-encoded UTF-8 filename.
+The response contains the SHA-256 of the original bytes, a nullable vendor name,
+quoted evidence, five nullable aggregate decimal strings and review warnings.
+TKDN values are ratios between zero and one. Missing values remain missing.
+This stateless endpoint neither creates a vendor nor approves financial values.
+The frontend orchestrates multi-file intake and evaluator identity review.
+
+A replaceable `A5Intelligence` interface separates the application contract from
+the experimental Gemini HTTP adapter. Set `GEMINI_API_KEY` and
+`DOCUMENT_AI_MODEL` in the ignored backend `.env` to enable that adapter. Both are
+blank in `.env.example`; without them the endpoint returns
+`PROVIDER_NOT_CONFIGURED` without making a provider request. Credentials must
+never be placed in frontend variables. There is no automatic retry of billable
+requests. Provider failures return sanitized errors.
+
+PDF ingress uses the existing structural validator and the configured streamed
+upload-byte limit. This is not a complete hostile-PDF sandbox. External provider
+use with original internal documents requires authorization. Tests inject a fake
+provider or mocked HTTP transport; they do not verify live extraction accuracy.
