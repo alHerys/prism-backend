@@ -8,3 +8,7 @@ line-length = 88
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
