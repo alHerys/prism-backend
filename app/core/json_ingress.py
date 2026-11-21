@@ -20,6 +20,11 @@ def is_pd_json_command(scope):
     return scope["method"] == expected
 
 
+PROCUREMENT_COMMANDS = (
+    ("POST", re.compile(r"^/api/procurements$")),
+    ("POST", re.compile(r"^/api/procurements/[^/]+/vendors$")),
+)
+
 HEA_COMMANDS = (
     ("POST", re.compile(r"^/api/hea/procurements$")),
     ("POST", re.compile(r"^/api/hea/procurements/[^/]+/vendors$")),
@@ -34,7 +39,7 @@ HEA_COMMANDS = (
 def is_json_command(scope):
     return is_pd_json_command(scope) or any(
         scope["method"] == method and pattern.fullmatch(scope["path"]) is not None
-        for method, pattern in HEA_COMMANDS
+        for method, pattern in (*HEA_COMMANDS, *PROCUREMENT_COMMANDS)
     )
 
 

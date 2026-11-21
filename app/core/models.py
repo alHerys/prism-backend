@@ -6,7 +6,11 @@ Add a module's `infrastructure.tables` here when it gains its first table.
 
 import importlib
 
-TABLE_MODULES: tuple[str, ...] = ("app.modules.accounts.infrastructure.tables",)
+TABLE_MODULES: tuple[str, ...] = (
+    "app.modules.accounts.infrastructure.tables",
+    "app.modules.procurement.infrastructure.tables",
+    "app.modules.activity.infrastructure.tables",
+)
 
 
 def import_table_modules() -> None:

@@ -103,6 +103,43 @@ Tests of other modules get a session from the `session_for` fixture
 (`tests/database.py`): `session_for(client)` adds a synthetic Akun and a live
 session to the test database and puts the cookie on the test client.
 
+## Pengadaan, Vendor and Aktivitas
+
+Every Akun sees and works on every Pengadaan. Wire names are snake_case; times
+are ISO 8601 in UTC.
+
+| Route | Answer |
+| --- | --- |
+| `POST /api/procurements` `{"name","number","function_name","category"}` | `201` with the Pengadaan |
+| `GET /api/procurements` | `{"items":[...]}`, newest first, each with its `vendors` |
+| `GET /api/procurements/{id}` | The Pengadaan with `vendors` and its `activities` |
+| `POST /api/procurements/{id}/vendors` `{"name","expected_revision"?}` | `201` with the Vendor and `procurement_revision` |
+| `GET /api/activities` | `{"items":[...]}`: the team's Aktivitas, newest first |
+
+A Pengadaan is `{id, name, number, function_name, category, revision,
+created_at, vendors}`; a Vendor `{id, procurement_id, name, created_at}`; an
+Aktivitas `{id, created_at, procurement_id, module, type, summary, snapshot_id,
+actor: {account_id, name}}`. `function_name` must be one of the fixed 15 Fungsi
+(case and spacing are ignored; the list spelling is stored) and `category` one
+of `Barang`, `Jasa`, `Barang/Jasa`. Fungsi and Kategori cannot change after
+creation. Names and numbers are stored without surrounding spaces; a number is
+used once, and a Vendor name once per Pengadaan, ignoring case.
+
+Refusals: `422 FIELD_REQUIRED` (issues name the blank fields), `422
+FUNGSI_UNKNOWN`, `422 CATEGORY_REQUIRED`, `409 DUPLICATE_NUMBER`, `409
+DUPLICATE_VENDOR`, `404 PROCUREMENT_NOT_FOUND`, and `409 STALE_REVISION` when
+`expected_revision` is older than the Pengadaan's `revision`, which rises with
+every Vendor added. Each command writes its Aktivitas in the same transaction;
+the actor comes from the session and its name is copied then, so it stays after
+the Akun is renamed or made inactive. A request that sends an actor is refused.
+
+New kinds of Aktivitas are added to `ActivityType` in
+`app/modules/activity/application/models.py`; the table needs no migration.
+Commands record through `app.modules.activity.application.service.record`.
+
+The older `/api/hea/procurements` routes below keep their own in-memory
+Pengadaan and are not used by the frontend.
+
 ## Database
 
 `app.core.database` owns the engine. Modules declare tables on its `Base`,

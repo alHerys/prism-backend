@@ -13,6 +13,7 @@ from app.core.document_owners import HEAOwnerDirectory
 from app.core.errors import ErrorResponse
 from app.core.hea_extraction import HEAExtractionService
 from app.core.json_ingress import BoundedJSONCommands
+from app.core.revisions import STALE_REVISION, RevisionConflict
 from app.core.unexpected_errors import UnexpectedErrorBoundary
 from app.modules.a5_intake.contracts import A5Intelligence, IntakeError
 from app.modules.a5_intake.gemini import GeminiA5Intelligence
@@ -25,6 +26,7 @@ from app.modules.accounts.api.router import (
 )
 from app.modules.accounts.api.router import router as accounts_router
 from app.modules.accounts.application.service import AccountService
+from app.modules.activity.api.router import router as activity_router
 from app.modules.documents.api.router import router as documents_router
 from app.modules.documents.application.service import DocumentService
 from app.modules.documents.contracts import DocumentError
@@ -48,6 +50,8 @@ from app.modules.price_deviation.infrastructure.memory import InMemoryPDReposito
 from app.modules.price_deviation.infrastructure.xlsx_parser import (
     DeterministicWorkbookParser,
 )
+from app.modules.procurement.api.router import router as procurement_router
+from app.modules.procurement.application.models import ProcurementError
 
 API_PREFIX = "/api"
 
@@ -161,6 +165,35 @@ def create_app(
             },
         )
 
+    @application.exception_handler(ProcurementError)
+    async def procurement_error(request, exc):
+        return JSONResponse(
+            status_code=exc.status,
+            content={
+                "error": {
+                    "code": exc.code,
+                    "message": "The Pengadaan command was rejected.",
+                    "issues": [
+                        {"code": issue.code, "field": issue.field}
+                        for issue in exc.issues
+                    ],
+                }
+            },
+        )
+
+    @application.exception_handler(RevisionConflict)
+    async def revision_conflict(request, exc):
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": {
+                    "code": STALE_REVISION,
+                    "message": "The record has changed since it was read.",
+                    "issues": [],
+                }
+            },
+        )
+
     application.state.a5_upload_limit = settings.max_upload_bytes
     application.state.a5_intelligence = a5_intelligence or GeminiA5Intelligence(
         settings.gemini_api_key.get_secret_value(), settings.document_ai_model
@@ -180,6 +213,8 @@ def create_app(
         )
 
     application.include_router(accounts_router, prefix=API_PREFIX)
+    application.include_router(procurement_router, prefix=API_PREFIX)
+    application.include_router(activity_router, prefix=API_PREFIX)
     application.include_router(a5_intake_router, prefix=API_PREFIX)
     application.include_router(pd_router, prefix=API_PREFIX)
     application.add_middleware(BoundedJSONCommands)
