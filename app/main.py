@@ -15,8 +15,7 @@ from app.core.hea_extraction import HEAExtractionService
 from app.core.json_ingress import BoundedJSONCommands
 from app.core.revisions import STALE_REVISION, RevisionConflict
 from app.core.unexpected_errors import UnexpectedErrorBoundary
-from app.modules.a5_intake.contracts import A5Intelligence, IntakeError
-from app.modules.a5_intake.gemini import GeminiA5Intelligence
+from app.modules.a5_intake.contracts import IntakeError
 from app.modules.a5_intake.router import router as a5_intake_router
 from app.modules.accounts.api.guard import SessionGuard
 from app.modules.accounts.api.router import (
@@ -28,11 +27,17 @@ from app.modules.accounts.api.router import router as accounts_router
 from app.modules.accounts.application.service import AccountService
 from app.modules.activity.api.router import router as activity_router
 from app.modules.documents.api.router import router as documents_router
+from app.modules.documents.api.stored_router import router as stored_documents_router
+from app.modules.documents.application.ports import OriginalFiles
 from app.modules.documents.application.service import DocumentService
 from app.modules.documents.contracts import DocumentError
 from app.modules.documents.infrastructure.memory import InMemoryDocumentRepository
+from app.modules.documents.infrastructure.original_files import build_original_files
 from app.modules.documents.infrastructure.storage import LocalSourceStorage
 from app.modules.documents.infrastructure.validation import StructuralContentValidator
+from app.modules.extraction.contracts import FormA5Provider
+from app.modules.extraction.selection import select_provider
+from app.modules.extraction.service import FormA5Extraction
 from app.modules.hea.api.errors import install_error_handlers
 from app.modules.hea.api.router import router as hea_router
 from app.modules.hea.application.service import HEAService
@@ -78,7 +83,8 @@ def create_app(
     hea_service: HEAService | None = None,
     document_service: DocumentService | None = None,
     form_a5_extractor: DiagnosticFormA5Extractor | None = None,
-    a5_intelligence: A5Intelligence | None = None,
+    form_a5_provider: FormA5Provider | None = None,
+    original_files: OriginalFiles | None = None,
     database: Database | None = None,
     account_service: AccountService | None = None,
 ) -> FastAPI:
@@ -121,11 +127,18 @@ def create_app(
         max_upload_bytes=settings.max_upload_bytes,
     )
 
+    local_reader = form_a5_extractor or LocalTextFormA5Extractor()
     application.state.hea_extraction_service = HEAExtractionService(
         application.state.document_service,
         application.state.hea_service,
-        form_a5_extractor or LocalTextFormA5Extractor(),
+        local_reader,
         PARSER_VERSION,
+    )
+    # Documents of real Pengadaan: PostgreSQL rows, permanent original files,
+    # and one extraction seam whose provider the server settings choose.
+    application.state.original_files = original_files or build_original_files(settings)
+    application.state.form_a5_extraction = FormA5Extraction(
+        form_a5_provider or select_provider(settings, local_reader)
     )
 
     @application.exception_handler(DocumentError)
@@ -194,11 +207,6 @@ def create_app(
             },
         )
 
-    application.state.a5_upload_limit = settings.max_upload_bytes
-    application.state.a5_intelligence = a5_intelligence or GeminiA5Intelligence(
-        settings.gemini_api_key.get_secret_value(), settings.document_ai_model
-    )
-
     @application.exception_handler(IntakeError)
     async def intake_error(request, exc):
         return JSONResponse(
@@ -215,6 +223,7 @@ def create_app(
     application.include_router(accounts_router, prefix=API_PREFIX)
     application.include_router(procurement_router, prefix=API_PREFIX)
     application.include_router(activity_router, prefix=API_PREFIX)
+    application.include_router(stored_documents_router, prefix=API_PREFIX)
     application.include_router(a5_intake_router, prefix=API_PREFIX)
     application.include_router(pd_router, prefix=API_PREFIX)
     application.add_middleware(BoundedJSONCommands)

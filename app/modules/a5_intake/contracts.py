@@ -52,7 +52,8 @@ class A5Candidate(BaseModel):
 
 class IntakeResult(BaseModel):
     sha256: str
-    candidate: A5Candidate
+    # The PRISM candidate (app.modules.extraction.contracts.FormA5Candidate).
+    candidate: dict
     warnings: list[str]
 
 

@@ -140,6 +140,66 @@ Commands record through `app.modules.activity.application.service.record`.
 The older `/api/hea/procurements` routes below keep their own in-memory
 Pengadaan and are not used by the frontend.
 
+## Documents and Form A5 extraction
+
+Documents of real Pengadaan live in PostgreSQL (`documents`,
+`extraction_candidates`) with the original file in permanent storage. Every
+route needs a session.
+
+| Route | Answer |
+| --- | --- |
+| `POST /api/procurements/{id}/documents?role=FORM_A5&vendor_id=…[&replaces=…]` raw PDF body, `X-Document-Filename` (percent-encoded) | `201` with the document and its extraction |
+| `GET /api/procurements/{id}/documents` | `{"items":[...]}`, oldest first, replaced and removed included |
+| `GET /api/documents` | Every document of the team, same shape |
+| `GET /api/procurements/{id}/documents/{document_id}/content` | The original bytes, `inline`, `no-store`, `nosniff` |
+| `POST /api/form-a5/extractions` raw PDF body | Candidate only, nothing stored (the drop area reads before the Vendor exists) |
+
+A document is `{id, procurement_id, vendor_id, role, original_filename,
+content_type, byte_size, sha256, uploaded_at, uploaded_by: {account_id, name},
+superseded_by, removed_at, extraction}`; `extraction` is `{provider, status:
+EXTRACTED|FAILED, candidate, warnings, failure_code, created_at}`. The candidate
+follows data-contracts §5: `vendor_name`, `vendor_quote`, the five figures as
+`{value, quote, page}` (decimal strings, TKDN as ratios 0–1, nulls where not
+read) and `komponen_biaya` (null when not read). It is always a candidate; the
+Evaluator reviews and confirms it.
+
+The upload checks the file first (PDF type and signature, 10 MiB, not damaged,
+not locked), then runs the extraction, then stores. A provider that is off or
+fails never fails the upload: the document is kept with a `FAILED` extraction
+and no candidate, and the Evaluator types the figures. A Vendor has one current
+Form A5; another upload is refused `409 FORM_A5_EXISTS` unless it names the
+current one in `replaces` (`409 STALE_REVISION` when that is no longer current).
+The same PDF cannot be current twice in one Pengadaan (`409
+DUPLICATE_DOCUMENT`). Owner checks use the Pengadaan and Vendor tables (`404
+PROCUREMENT_NOT_FOUND`, `404 VENDOR_NOT_FOUND`). Each upload records an
+Aktivitas `UPLOADED` with its actor. Only `FORM_A5` is accepted on this route
+for now; OE and Rincian Penawaran follow with their module.
+
+Original files are written under a generated key
+(`documents/<uuid>/original.pdf`), never under the user's filename, and are never
+replaced or deleted by the application: a replaced or removed document is only
+marked. `PRISM_STORAGE_BACKEND=local` keeps them in `PRISM_UPLOAD_ROOT/originals`
+(the `uploads` volume in compose); `s3` puts them in `PRISM_S3_BUCKET` under
+`PRISM_S3_PREFIX`, with credentials from the standard `AWS_*` variables. A
+download is checked against the recorded size and SHA-256.
+
+Extraction is one seam (`app.modules.extraction`) with three providers chosen by
+`PRISM_EXTRACTION_PROVIDER`:
+
+- `local` (default): the text-layer reader in a subprocess, no AI, nothing
+  leaves the server. It reads the five figures with quote and page 1 and leaves
+  Komponen Biaya empty. Uploads take turns on it.
+- `novita` and `gemini`: send the document to a service outside PRISM, so they
+  stay off (`PROVIDER_DISABLED`) unless `PRISM_EXTRACTION_EXTERNAL_ALLOWED=true`
+  as well (DEC-021). Novita has its place and settings (`PRISM_NOVITA_URL`,
+  `PRISM_NOVITA_MODEL`) but no translator yet, so it fails closed without a
+  network call. Gemini uses `GEMINI_API_KEY` and `DOCUMENT_AI_MODEL`.
+
+Logs carry only the provider name and a failure code, never document text or
+figures. The older `/api/documents/procurements/...` routes below keep their
+in-memory documents for the older HEA and Harga Timpang routes and are not used
+by the frontend.
+
 ## Database
 
 `app.core.database` owns the engine. Modules declare tables on its `Base`,
@@ -740,13 +800,12 @@ TKDN values are ratios between zero and one. Missing values remain missing.
 This stateless endpoint neither creates a vendor nor approves financial values.
 The frontend orchestrates multi-file intake and evaluator identity review.
 
-A replaceable `A5Intelligence` interface separates the application contract from
-the experimental Gemini HTTP adapter. Set `GEMINI_API_KEY` and
-`DOCUMENT_AI_MODEL` in the ignored backend `.env` to enable that adapter. Both are
-blank in `.env.example`; without them the endpoint returns
-`PROVIDER_NOT_CONFIGURED` without making a provider request. Credentials must
-never be placed in frontend variables. There is no automatic retry of billable
-requests. Provider failures return sanitized errors.
+The endpoint now runs through the extraction seam described under "Documents
+and Form A5 extraction": the local reader by default, Gemini only when selected
+and external providers are allowed. A failed reading answers `200` with blank
+figures and a warning, so the Evaluator can fill them in. Credentials must never
+be placed in frontend variables. There is no automatic retry of billable
+requests.
 
 PDF ingress uses the existing structural validator and the configured streamed
 upload-byte limit. This is not a complete hostile-PDF sandbox. External provider

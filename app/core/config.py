@@ -20,6 +20,14 @@ class Settings(BaseSettings):
     )
     document_ai_model: str = Field(default="", validation_alias="DOCUMENT_AI_MODEL")
 
+    # Form A5 extraction: one seam, the provider chosen here. "local" reads the
+    # PDF text layer on this server without AI. "novita" and "gemini" send the
+    # document out and stay off unless external providers are allowed (DEC-021).
+    extraction_provider: Literal["local", "novita", "gemini"] = "local"
+    extraction_external_allowed: bool = False
+    novita_url: str = ""
+    novita_model: str = ""
+
     app_name: str = "PRISM API"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     cors_origins: list[str] = ["http://localhost:5173"]

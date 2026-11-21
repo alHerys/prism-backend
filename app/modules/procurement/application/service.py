@@ -173,3 +173,18 @@ def add_vendor(
     )
     db.refresh(vendor)
     return _vendor(vendor), row.revision
+
+
+def require_procurement(db: Session, procurement_id: uuid.UUID) -> None:
+    if db.get(ProcurementRow, procurement_id) is None:
+        raise ProcurementError("PROCUREMENT_NOT_FOUND")
+
+
+def lock_vendor(db: Session, procurement_id: uuid.UUID, vendor_id: uuid.UUID) -> Vendor:
+    """The Vendor of this Pengadaan, locked until the transaction ends, so
+    commands on one Vendor's documents run one after another."""
+    require_procurement(db, procurement_id)
+    row = db.get(VendorRow, vendor_id, with_for_update=True)
+    if row is None or row.procurement_id != procurement_id:
+        raise ProcurementError("VENDOR_NOT_FOUND")
+    return _vendor(row)

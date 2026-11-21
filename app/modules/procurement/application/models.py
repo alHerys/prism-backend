@@ -9,6 +9,7 @@ from app.modules.activity.application.models import Activity
 
 ProcurementErrorCode = Literal[
     "PROCUREMENT_NOT_FOUND",
+    "VENDOR_NOT_FOUND",
     "FIELD_REQUIRED",
     "FUNGSI_UNKNOWN",
     "CATEGORY_REQUIRED",
@@ -69,7 +70,7 @@ class ProcurementError(Exception):
 
     @property
     def status(self) -> int:
-        if self.code == "PROCUREMENT_NOT_FOUND":
+        if self.code in ("PROCUREMENT_NOT_FOUND", "VENDOR_NOT_FOUND"):
             return 404
         if self.code.startswith("DUPLICATE_"):
             return 409

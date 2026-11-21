@@ -1,25 +1,28 @@
-"""One bounded PDF per request; batches are orchestrated by the frontend."""
+"""Form A5 read before its Vendor is known (the drop area of a Pengadaan).
+
+The PDF goes through the same extraction seam as an upload, but nothing is
+stored: the Evaluator reviews the candidate first, and the PDF is uploaded to
+the Vendor when the Form A5 is published. One PDF per request; batches are
+orchestrated by the frontend.
+"""
 
 import hashlib
 from typing import Annotated
 
 from fastapi import APIRouter, Header, Request
-from starlette.concurrency import run_in_threadpool
 
 from app.core.errors import ErrorResponse
-from app.modules.documents.contracts import DocumentError
-from app.modules.documents.infrastructure.validation import (
-    PDF_MIME,
-    StructuralContentValidator,
-    decode_filename,
-)
+from app.modules.documents.api.stored_router import read_checked_pdf
+from app.modules.documents.infrastructure.validation import PDF_MIME
+from app.modules.extraction.contracts import empty_candidate
+from app.modules.extraction.service import FormA5Extraction
 
 from .contracts import IntakeResult
 
 router = APIRouter(
     prefix="/form-a5",
     tags=["Form A5 intake"],
-    responses={status: {"model": ErrorResponse} for status in (413, 415, 422, 503)},
+    responses={status: {"model": ErrorResponse} for status in (413, 415, 422)},
 )
 
 
@@ -37,28 +40,13 @@ async def extract(
     request: Request,
     filename: Annotated[str, Header(alias="X-Document-Filename", max_length=2048)],
 ):
-    limit = request.app.state.a5_upload_limit
-    validator = StructuralContentValidator()
-    name = decode_filename(filename)
-    if validator.describe(name, request.headers.get("content-type", ""))[0] != "pdf":
-        raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
-    content = bytearray()
-    async for chunk in request.stream():
-        if len(content) + len(chunk) > limit:
-            raise DocumentError("DOCUMENT_TOO_LARGE", 413)
-        content.extend(chunk)
-    pdf = bytes(content)
-    await run_in_threadpool(validator.validate, pdf, "pdf")
-    candidate = await run_in_threadpool(request.app.state.a5_intelligence.extract, pdf)
-    warnings = []
-    if not candidate.vendor_name:
-        warnings.append("Nama vendor belum dapat dipastikan; periksa Form A5.")
-    for field in ("hpb", "hpj", "knb", "tkdn_barang", "tkdn_jasa"):
-        evidence = getattr(candidate, field)
-        if evidence.value is None:
-            warnings.append(f"Nilai {field} perlu dilengkapi dari dokumen sumber.")
-        elif evidence.quote is None or evidence.page is None:
-            warnings.append(f"Bukti sumber {field} perlu diperiksa.")
+    _, pdf = await read_checked_pdf(request, filename)
+    extraction: FormA5Extraction = request.app.state.form_a5_extraction
+    result = await extraction.run(pdf)
+    # A failed reading still answers: blank figures the Evaluator fills in.
+    candidate = result.candidate or empty_candidate()
     return IntakeResult(
-        sha256=hashlib.sha256(pdf).hexdigest(), candidate=candidate, warnings=warnings
+        sha256=hashlib.sha256(pdf).hexdigest(),
+        candidate=candidate.model_dump(mode="json"),
+        warnings=list(result.warnings),
     )

@@ -10,6 +10,7 @@ TABLE_MODULES: tuple[str, ...] = (
     "app.modules.accounts.infrastructure.tables",
     "app.modules.procurement.infrastructure.tables",
     "app.modules.activity.infrastructure.tables",
+    "app.modules.documents.infrastructure.tables",
 )
 
 
