@@ -24,11 +24,12 @@ class InlineExtractor:
 
 
 @pytest.fixture
-def flow(tmp_path):
+def flow(tmp_path, session_for):
     app = create_app(
         Settings(upload_root=tmp_path / "runtime"), form_a5_extractor=InlineExtractor()
     )
     with TestClient(app) as client:
+        session_for(client)
         p = client.post(
             "/api/hea/procurements", json={"name": "Fictional procurement"}
         ).json()["procurement_id"]

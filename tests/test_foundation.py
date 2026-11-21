@@ -105,12 +105,17 @@ def test_missing_database_url_is_reported(tmp_path):
 # --- /api surface ---------------------------------------------------------
 
 
-def test_every_route_is_under_api(database, tmp_path):
+def test_every_route_is_under_api(database, tmp_path, session_for):
     application = create_app(settings(tmp_path), database=database)
     paths = list(application.openapi()["paths"])
     assert paths and all(path.startswith("/api/") for path in paths), paths
     with TestClient(application) as client:
+        session_for(client)
         assert client.get("/health").status_code == 404
+    documented = create_app(
+        settings(tmp_path, api_docs_enabled=True), database=database
+    )
+    with TestClient(documented) as client:
         assert client.get("/api/openapi.json").status_code == 200
         assert client.get("/api/docs").status_code == 200
 
@@ -148,7 +153,7 @@ def test_transaction_commits_on_success_and_rolls_back_on_error(database, probe_
     assert str(rows[0][1]) == "10.50"
 
 
-def test_request_is_one_transaction(database, probe_table, tmp_path):
+def test_request_is_one_transaction(database, probe_table, tmp_path, session_for):
     application = create_app(settings(tmp_path), database=database)
 
     @application.post("/api/probe/{key}")
@@ -159,6 +164,7 @@ def test_request_is_one_transaction(database, probe_table, tmp_path):
         return {"written": key}
 
     with TestClient(application, raise_server_exceptions=False) as client:
+        session_for(client)
         assert client.post("/api/probe/1").status_code == 200
         assert client.post("/api/probe/2?fail=true").status_code == 500
         # A failing commit (duplicate key) is an error, never a success.
@@ -166,7 +172,9 @@ def test_request_is_one_transaction(database, probe_table, tmp_path):
     assert [row[0] for row in probe_rows(database)] == [1]
 
 
-def test_database_errors_hide_bound_values(database, probe_table, tmp_path, caplog):
+def test_database_errors_hide_bound_values(
+    database, probe_table, tmp_path, caplog, session_for
+):
     with pytest.raises(SQLAlchemyError) as raised:
         with database.transaction() as session:
             session.execute(
@@ -189,6 +197,7 @@ def test_database_errors_hide_bound_values(database, probe_table, tmp_path, capl
 
     caplog.set_level(logging.DEBUG)
     with TestClient(application, raise_server_exceptions=False) as client:
+        session_for(client)
         response = client.post("/api/probe")
     assert response.status_code == 500
     assert response.json()["error"]["code"] == "INTERNAL_ERROR"
@@ -204,7 +213,7 @@ def test_migrations_reach_head_and_match_the_models(database):
         version = connection.execute(
             text("SELECT version_num FROM alembic_version")
         ).scalar_one()
-        assert version == "0001"
+        assert version == "0002"
         context = MigrationContext.configure(connection)
         assert compare_metadata(context, Base.metadata) == []
 

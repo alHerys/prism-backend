@@ -5,6 +5,8 @@ import hashlib
 import json
 import sys
 import tempfile
+import uuid
+from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 
@@ -12,9 +14,11 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient
+from sqlalchemy import delete
 
 from app.core.config import Settings
 from app.main import create_app
+from app.modules.accounts.infrastructure.tables import AccountRow
 from examples.synthetic_documents import form_a5, workbook
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -326,10 +330,34 @@ def demo_pd(client, p, vendors):
     }
 
 
+@contextmanager
+def demo_session(client):
+    """A throwaway synthetic Akun with a live session, removed afterwards."""
+    app = client.app
+    with app.state.database.transaction() as db:
+        row = AccountRow(
+            name="Demo sintetis",
+            email=f"demo-{uuid.uuid4().hex[:12]}@contoh.test",
+            role="MEMBER",
+            password_hash="!",  # never signs in
+            active=True,
+        )
+        db.add(row)
+        db.flush()
+        account_id = row.id
+        token = app.state.account_service.open_session(db, account_id)
+    client.cookies.set(app.state.settings.session_cookie_name, token)
+    try:
+        yield
+    finally:
+        with app.state.database.transaction() as db:
+            db.execute(delete(AccountRow).where(AccountRow.id == account_id))
+
+
 def run_demo():
     with tempfile.TemporaryDirectory(prefix="prism-synthetic-demo-") as runtime:
         app = create_app(Settings(_env_file=None, upload_root=Path(runtime).resolve()))
-        with TestClient(app) as client:
+        with TestClient(app) as client, demo_session(client):
             p = request(
                 client,
                 "post",

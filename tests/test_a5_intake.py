@@ -43,10 +43,11 @@ class Fake:
         return A5Candidate.model_validate(candidate())
 
 
-def test_candidate_does_not_create_or_confirm_vendor(tmp_path):
+def test_candidate_does_not_create_or_confirm_vendor(tmp_path, session_for):
     fake = Fake()
     app = create_app(Settings(upload_root=tmp_path), a5_intelligence=fake)
     with TestClient(app) as client:
+        session_for(client)
         result = client.post(
             "/api/form-a5/extractions",
             content=pdf(),
@@ -62,11 +63,12 @@ def test_candidate_does_not_create_or_confirm_vendor(tmp_path):
     assert fake.calls == 1
 
 
-def test_missing_key_fails_closed(tmp_path):
+def test_missing_key_fails_closed(tmp_path, session_for):
     app = create_app(
         Settings(upload_root=tmp_path, GEMINI_API_KEY="", DOCUMENT_AI_MODEL="")
     )
     with TestClient(app) as client:
+        session_for(client)
         result = client.post(
             "/api/form-a5/extractions",
             content=pdf(),
@@ -82,12 +84,15 @@ def test_missing_key_fails_closed(tmp_path):
 @pytest.mark.parametrize(
     "content,limit,status", [(b"not-pdf", 100, 415), (b"%PDF-" * 100, 10, 413)]
 )
-def test_invalid_upload_never_calls_provider(tmp_path, content, limit, status):
+def test_invalid_upload_never_calls_provider(
+    tmp_path, content, limit, status, session_for
+):
     fake = Fake()
     app = create_app(
         Settings(upload_root=tmp_path, max_upload_bytes=limit), a5_intelligence=fake
     )
     with TestClient(app) as client:
+        session_for(client)
         result = client.post(
             "/api/form-a5/extractions",
             content=content,

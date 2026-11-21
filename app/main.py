@@ -1,5 +1,6 @@
 import logging
 from contextlib import asynccontextmanager
+from datetime import timedelta
 
 from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,6 +17,14 @@ from app.core.unexpected_errors import UnexpectedErrorBoundary
 from app.modules.a5_intake.contracts import A5Intelligence, IntakeError
 from app.modules.a5_intake.gemini import GeminiA5Intelligence
 from app.modules.a5_intake.router import router as a5_intake_router
+from app.modules.accounts.api.guard import SessionGuard
+from app.modules.accounts.api.router import (
+    SESSION_PATH,
+    SIGN_IN_PATH,
+    SIGN_OUT_PATH,
+)
+from app.modules.accounts.api.router import router as accounts_router
+from app.modules.accounts.application.service import AccountService
 from app.modules.documents.api.router import router as documents_router
 from app.modules.documents.application.service import DocumentService
 from app.modules.documents.contracts import DocumentError
@@ -67,6 +76,7 @@ def create_app(
     form_a5_extractor: DiagnosticFormA5Extractor | None = None,
     a5_intelligence: A5Intelligence | None = None,
     database: Database | None = None,
+    account_service: AccountService | None = None,
 ) -> FastAPI:
     settings = settings if settings is not None else Settings()
     configure_logging(settings)
@@ -82,12 +92,19 @@ def create_app(
     application = FastAPI(
         title=settings.app_name,
         lifespan=lifespan,
-        openapi_url=f"{API_PREFIX}/openapi.json",
-        docs_url=f"{API_PREFIX}/docs",
+        openapi_url=f"{API_PREFIX}/openapi.json" if settings.api_docs_enabled else None,
+        docs_url=f"{API_PREFIX}/docs" if settings.api_docs_enabled else None,
         redoc_url=None,
+        swagger_ui_oauth2_redirect_url=None,
         responses={500: {"model": ErrorResponse}},
     )
+    application.state.settings = settings
     application.state.database = database or Database(settings)
+    application.state.account_service = account_service or AccountService(
+        session_ttl=timedelta(hours=settings.session_ttl_hours),
+        attempt_limit=settings.sign_in_attempt_limit,
+        lockout=timedelta(minutes=settings.sign_in_lockout_minutes),
+    )
     application.state.hea_service = (
         hea_service if hea_service is not None else HEAService(InMemoryHEARepository())
     )
@@ -162,11 +179,23 @@ def create_app(
             },
         )
 
+    application.include_router(accounts_router, prefix=API_PREFIX)
     application.include_router(a5_intake_router, prefix=API_PREFIX)
     application.include_router(pd_router, prefix=API_PREFIX)
     application.add_middleware(BoundedJSONCommands)
     application.include_router(hea_router, prefix=API_PREFIX)
     application.include_router(documents_router, prefix=API_PREFIX)
+    public = {
+        ("POST", API_PREFIX + SIGN_IN_PATH),
+        ("GET", API_PREFIX + SESSION_PATH),
+        ("POST", API_PREFIX + SIGN_OUT_PATH),
+        ("GET", f"{API_PREFIX}/health"),
+    }
+    if settings.api_docs_enabled:
+        public |= {("GET", f"{API_PREFIX}/docs"), ("GET", f"{API_PREFIX}/openapi.json")}
+    # Inside the error boundary, outside the JSON limits: a request without a
+    # session is refused before its body is read.
+    application.add_middleware(SessionGuard, public=public)
     application.add_middleware(UnexpectedErrorBoundary)
     application.add_middleware(
         CORSMiddleware,

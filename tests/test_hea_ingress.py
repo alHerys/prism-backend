@@ -99,10 +99,11 @@ def test_guard_identifies_each_actual_hea_json_command(method, path):
     ],
 )
 def test_hea_body_failures_are_safe_and_publish_no_state(
-    tmp_path, caplog, content, status
+    tmp_path, caplog, content, status, session_for
 ):
     app = create_app(Settings(_env_file=None, upload_root=tmp_path))
     with TestClient(app) as client:
+        session_for(client)
         response = client.post(
             "/api/hea/procurements", content=content, headers={"Content-Length": "1"}
         )

@@ -26,8 +26,12 @@ def isolated_operational_logging():
         logging.disable(previous)
 
 
-def test_unexpected_prestart_safe_500_cors_log_and_openapi(tmp_path, caplog):
-    app = create_app(Settings(_env_file=None, upload_root=tmp_path))
+def test_unexpected_prestart_safe_500_cors_log_and_openapi(
+    tmp_path, caplog, session_for
+):
+    app = create_app(
+        Settings(_env_file=None, upload_root=tmp_path, api_docs_enabled=True)
+    )
 
     @app.get("/synthetic-fault")
     def fault():
@@ -38,6 +42,7 @@ def test_unexpected_prestart_safe_500_cors_log_and_openapi(tmp_path, caplog):
         raise DocumentError("DOCUMENT_CONTENT_UNAVAILABLE", 409)
 
     with TestClient(app) as client:
+        session_for(client)
         response = client.get(
             "/synthetic-fault", headers={"Origin": "http://localhost:5173"}
         )
@@ -62,7 +67,9 @@ def test_unexpected_prestart_safe_500_cors_log_and_openapi(tmp_path, caplog):
         ]["application/json"]["schema"]["$ref"].endswith("/ErrorResponse")
 
 
-def test_response_failure_does_not_rollback_successful_publication(tmp_path, caplog):
+def test_response_failure_does_not_rollback_successful_publication(
+    tmp_path, caplog, session_for
+):
     app = create_app(Settings(_env_file=None, upload_root=tmp_path))
 
     @app.get("/synthetic-after-publication")
@@ -71,6 +78,7 @@ def test_response_failure_does_not_rollback_successful_publication(tmp_path, cap
         raise RuntimeError(SENTINEL)
 
     with TestClient(app) as client:
+        session_for(client)
         assert client.get("/synthetic-after-publication").status_code == 500
         assert len(app.state.hea_service.repository._procurements) == 1
         assert SENTINEL not in caplog.text

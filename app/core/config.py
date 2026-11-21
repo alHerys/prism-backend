@@ -45,6 +45,12 @@ class Settings(BaseSettings):
     session_cookie_secure: bool = True
     session_cookie_samesite: Literal["lax", "strict"] = "lax"
     session_ttl_hours: int = Field(default=8, gt=0)
+    # Failed sign ins on one identifier before it is locked, and for how long.
+    sign_in_attempt_limit: int = Field(default=5, gt=0)
+    sign_in_lockout_minutes: int = Field(default=15, gt=0)
+
+    # /api/docs and /api/openapi.json, open without a session. Development only.
+    api_docs_enabled: bool = False
 
     @field_validator("cors_origins")
     @classmethod

@@ -31,9 +31,10 @@ class FakeA5Extractor:
 
 
 @pytest.fixture
-def api_flow(payload_factory):
-    app = create_app(Settings(_env_file=None))
+def api_flow(payload_factory, session_for):
+    app = create_app(Settings(_env_file=None, api_docs_enabled=True))
     with TestClient(app) as client:
+        session_for(client)
         p_response = client.post(
             "/api/hea/procurements", json={"name": "Synthetic procurement"}
         )
@@ -367,15 +368,17 @@ def test_foreign_resources_and_missing_ingress_endpoint(api_flow):
     assert client.get(f"/api/hea/procurements/{uuid4()}").status_code == 404
 
 
-def test_app_instances_do_not_share_state(api_flow):
+def test_app_instances_do_not_share_state(api_flow, session_for):
     _, _, p, _, _ = api_flow
     with TestClient(create_app(Settings(_env_file=None))) as other:
+        session_for(other)
         assert other.get(f"/api/hea/procurements/{p}").status_code == 404
 
 
 @pytest.mark.parametrize("method", ["GET", "POST", "PUT"])
-def test_cors_allows_only_required_methods(method):
+def test_cors_allows_only_required_methods(method, session_for):
     with TestClient(create_app(Settings(_env_file=None))) as client:
+        session_for(client)
         response = client.options(
             "/api/hea/procurements",
             headers={
@@ -392,8 +395,9 @@ def test_cors_allows_only_required_methods(method):
 @pytest.mark.parametrize(
     "method,header", [("DELETE", "Content-Type"), ("POST", "Authorization")]
 )
-def test_cors_rejects_unneeded_methods_and_headers(method, header):
+def test_cors_rejects_unneeded_methods_and_headers(method, header, session_for):
     with TestClient(create_app(Settings(_env_file=None))) as client:
+        session_for(client)
         response = client.options(
             "/api/hea/procurements",
             headers={

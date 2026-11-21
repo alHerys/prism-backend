@@ -27,9 +27,14 @@ MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 @pytest.fixture
-def http_flow(tmp_path):
-    app = create_app(Settings(_env_file=None, upload_root=tmp_path / "runtime"))
+def http_flow(tmp_path, session_for):
+    app = create_app(
+        Settings(
+            _env_file=None, upload_root=tmp_path / "runtime", api_docs_enabled=True
+        )
+    )
     with TestClient(app) as client:
+        session_for(client)
         p = client.post("/api/hea/procurements", json={"name": "Synthetic PD"}).json()[
             "procurement_id"
         ]
@@ -239,7 +244,7 @@ def test_body_cap_depth_and_invalid_errors_are_safe(http_flow, caplog):
 
 
 def test_owned_sources_groups_revisions_acknowledgements_and_instance_isolation(
-    http_flow,
+    http_flow, session_for
 ):
     client, app, prefix, initial, p, v = http_flow
     url = f"{prefix}/{initial['session_id']}"
@@ -289,6 +294,7 @@ def test_owned_sources_groups_revisions_acknowledgements_and_instance_isolation(
     assert client.get(url).json()["record"] == saved
     # An independent application cannot see this session or uploaded IDs.
     with TestClient(create_app(Settings(_env_file=None))) as other:
+        session_for(other)
         assert other.get(url).status_code == 404
     assert app.state.pd_service.repository.get(initial["session_id"]) is not None
 

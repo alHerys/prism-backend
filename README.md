@@ -21,6 +21,8 @@ cp .env.example .env
 | `PRISM_STORAGE_BACKEND` | `local` folder (`PRISM_UPLOAD_ROOT`) or `s3` bucket (`PRISM_S3_BUCKET`, `PRISM_S3_PREFIX`, `PRISM_S3_ENDPOINT_URL`, `PRISM_S3_REGION`; credentials from the standard `AWS_*` variables) |
 | `PRISM_CORS_ORIGINS` | Explicit JSON array; wildcards are rejected |
 | `PRISM_SESSION_COOKIE_*`, `PRISM_SESSION_TTL_HOURS` | Session cookie name, `Secure` flag (on by default), SameSite, lifetime (8 hours) |
+| `PRISM_SIGN_IN_ATTEMPT_LIMIT`, `PRISM_SIGN_IN_LOCKOUT_MINUTES` | Failed sign ins on one identifier before it is locked (5), and for how long (15 minutes) |
+| `PRISM_API_DOCS_ENABLED` | `true` serves `/api/docs` and `/api/openapi.json` without a session; development only, off by default |
 | `PRISM_LOG_LEVEL` | Application log level |
 | `PRISM_TEST_DATABASE_URL` | Test database; its name must end in `_test` |
 
@@ -56,10 +58,50 @@ The dependency pins were validated on CPython 3.14 on macOS arm64 and on the
 
 Every route is under `/api`. `GET /api/health` returns `200` with
 `{"status":"ok","database":"ok"}` when PostgreSQL answers and `503` with
-`{"status":"unavailable","database":"unavailable"}` otherwise. OpenAPI is at
-`/api/openapi.json` and its documentation at `/api/docs`. Cross-origin requests
+`{"status":"unavailable","database":"unavailable"}` otherwise. With
+`PRISM_API_DOCS_ENABLED=true`, OpenAPI is at `/api/openapi.json` and its
+documentation at `/api/docs`; both are off by default. Cross-origin requests
 permit GET, POST and PUT with Content-Type and X-Document-Filename, without
-credentials.
+credentials: the frontend reaches the API through a proxy on its own address.
+
+## Akun and sessions
+
+| Route | Answer |
+| --- | --- |
+| `POST /api/sign-in` `{"identifier","password"}` | `{"status":"SIGNED_IN","account":{...}}` and the session cookie, or `{"status":"FAILED","error_code":"INVALID_CREDENTIALS" \| "ACCOUNT_INACTIVE" \| "TOO_MANY_ATTEMPTS","retry_after_seconds"?}`; both with `200` |
+| `GET /api/session` | `{"status":"SIGNED_IN","account":{...}}` or `{"status":"SIGNED_OUT"}` |
+| `POST /api/sign-out` | `{"status":"SIGNED_OUT"}`; ends the session and clears the cookie |
+
+Every other request needs a live session. Without one it is refused with `401`
+`{"error_code":"SESSION_EXPIRED"}`; an Akun made inactive gets `403`
+`{"error_code":"ACCOUNT_INACTIVE"}` and its session ends. Sessions live in
+PostgreSQL for 8 hours; the cookie (`HttpOnly`, `Secure`, `SameSite=Lax`,
+`Path=/api`) carries a random token whose SHA-256 is all the database keeps.
+Passwords are hashed with Argon2. Five failed sign ins on one identifier, known
+or not, lock it for 15 minutes; the count lives in the database. Commands
+(anything but GET/HEAD/OPTIONS) from another site are refused with `403`
+`CROSS_SITE_REQUEST`: `Sec-Fetch-Site` must be `same-origin`, or, without it,
+`Origin` must be one of `PRISM_CORS_ORIGINS`.
+
+Akun are made on the server. Each command that sets a password asks for it at
+the terminal, twice; it is never an argument or a file. Passwords have at least
+12 characters.
+
+```sh
+docker compose exec app python -m app.modules.accounts.cli create-member --name "Nama Lengkap" --email nama@contoh.test
+docker compose exec app python -m app.modules.accounts.cli create-admin --name "Nama Lengkap" --username admin
+docker compose exec app python -m app.modules.accounts.cli deactivate nama@contoh.test
+docker compose exec app python -m app.modules.accounts.cli activate nama@contoh.test
+docker compose exec app python -m app.modules.accounts.cli set-password nama@contoh.test
+docker compose exec app python -m app.modules.accounts.cli list
+```
+
+Outside Docker, run the same module with `.venv/bin/python -m`. Deactivating an
+Akun or setting its password ends its open sessions.
+
+Tests of other modules get a session from the `session_for` fixture
+(`tests/database.py`): `session_for(client)` adds a synthetic Akun and a live
+session to the test database and puts the cookie on the test client.
 
 ## Database
 
@@ -72,7 +114,7 @@ hidden from database errors, and exception text is never logged or returned.
 Every schema change is an Alembic migration in `migrations/versions/`:
 
 ```sh
-.venv/bin/alembic revision --autogenerate --rev-id 0002 -m "describe change"
+.venv/bin/alembic revision --autogenerate --rev-id 0003 -m "describe change"
 .venv/bin/alembic upgrade head
 ```
 
@@ -209,7 +251,8 @@ input and Pydantic context. Document/financial payloads are not logged.
 
 ### Try and verify
 
-Start the API (see Run above) and open `/api/docs`. Creating a procurement/vendor
+Start the API (see Run above) with `PRISM_API_DOCS_ENABLED=true`, sign in, and
+open `/api/docs`. Creating a procurement/vendor
 and saving/confirming preferences is available. Upload a source and invoke its
 local extraction route before reviewing the candidate. There is no runtime fake
 or public candidate injection endpoint. [`examples/hea_review_requests.json`](examples/hea_review_requests.json)
@@ -618,6 +661,8 @@ negotiation processing and Excel export remain unimplemented/unverified here.
 .venv/bin/python scripts/backend_demo.py --output /tmp/prism-synthetic-demo.json
 ```
 
+The demo needs the migrated database (see Database above). It signs in with a
+throwaway synthetic Akun that it removes afterwards.
 The CLI creates independent fictional PDF/XLSX documents in temporary storage,
 uses `create_app` and its actual local parsers, and drives upload, extraction,
 review, correction, explicit **SIMULATED** confirmation, calculation and saved

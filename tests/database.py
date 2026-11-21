@@ -5,6 +5,7 @@ Its database name must end in `_test`, so a test run can never wipe real data.
 """
 
 import os
+import uuid
 from collections.abc import Generator
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from dotenv import dotenv_values
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, make_url, text
 
 from app.core.config import Settings
@@ -114,3 +116,34 @@ def database(database_settings: Settings) -> Generator[Database]:
     finally:
         wipe(db)
         db.dispose()
+
+
+@pytest.fixture
+def session_for(database: Database):
+    """Signs a TestClient in: a synthetic Akun and a live session, straight in the
+    test database, with the session cookie on the client. Returns the Akun.
+
+    Use it for tests of other modules; the sign in itself is tested through the
+    API in test_accounts.py.
+    """
+    from app.modules.accounts.application.models import Account
+    from app.modules.accounts.infrastructure.tables import AccountRow
+
+    def sign_in(client: TestClient, *, name: str = "Evaluator Uji") -> Account:
+        application = client.app
+        accounts = application.state.account_service  # pyright: ignore[reportAttributeAccessIssue]
+        settings = application.state.settings  # pyright: ignore[reportAttributeAccessIssue]
+        email = f"evaluator-{uuid.uuid4().hex[:12]}@contoh.test"
+        with application.state.database.transaction() as db:  # pyright: ignore[reportAttributeAccessIssue]
+            # Never used to sign in, so no Argon2 hash is needed.
+            row = AccountRow(
+                name=name, email=email, role="MEMBER", password_hash="!", active=True
+            )
+            db.add(row)
+            db.flush()
+            token = accounts.open_session(db, row.id)
+            account = Account(row.id, name, email, None, "MEMBER")
+        client.cookies.set(settings.session_cookie_name, token)
+        return account
+
+    return sign_in

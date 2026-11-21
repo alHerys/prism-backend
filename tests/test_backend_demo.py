@@ -3,7 +3,7 @@
 from scripts.backend_demo import run_demo
 
 
-def test_synthetic_demo_real_parsers_and_reviewed_results():
+def test_synthetic_demo_real_parsers_and_reviewed_results(database):
     report = run_demo()
     assert "actual local parsers" in report["method"]
     assert report["hea"]["hea_displays"] == ["2101", "3100"]

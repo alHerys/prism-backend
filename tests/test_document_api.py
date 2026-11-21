@@ -13,9 +13,12 @@ from app.modules.documents.contracts import DocumentError
 
 
 @pytest.fixture
-def document_client(tmp_path):
-    application = create_app(Settings(upload_root=tmp_path / "runtime"))
+def document_client(tmp_path, session_for):
+    application = create_app(
+        Settings(upload_root=tmp_path / "runtime", api_docs_enabled=True)
+    )
     with TestClient(application) as client:
+        session_for(client)
         p = client.post(
             "/api/hea/procurements", json={"name": "Synthetic procurement"}
         ).json()["procurement_id"]
@@ -187,11 +190,12 @@ def test_foreign_documents_and_unknown_owner_not_accessible(document_client):
     assert client.get(f"/api/documents/procurements/{p}/{uuid4()}").status_code == 404
 
 
-def test_app_state_and_session_isolation(document_client, tmp_path):
+def test_app_state_and_session_isolation(document_client, tmp_path, session_for):
     client, first, p, _ = document_client
     record = post_pdf(document_client).json()
     second = create_app(Settings(upload_root=tmp_path / "other"))
     with TestClient(second) as another:
+        session_for(another)
         assert (
             another.get(
                 f"/api/documents/procurements/{p}/{record['document_id']}"

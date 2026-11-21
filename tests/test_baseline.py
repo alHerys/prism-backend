@@ -27,6 +27,7 @@ def test_health_checks_the_database(client: TestClient) -> None:
 
 def test_environment_configures_application(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PRISM_APP_NAME", "Configured API")
+    monkeypatch.setenv("PRISM_API_DOCS_ENABLED", "true")
     monkeypatch.setenv("PRISM_CORS_ORIGINS", '["http://localhost:6000"]')
     application = create_app(Settings(_env_file=None))
     with TestClient(application) as configured_client:
