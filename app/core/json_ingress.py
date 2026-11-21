@@ -28,6 +28,12 @@ PROCUREMENT_COMMANDS = (
         "POST",
         re.compile(r"^/api/procurements/[^/]+/documents/[^/]+/review/confirmation$"),
     ),
+    (
+        "POST",
+        re.compile(
+            r"^/api/procurements/[^/]+/documents/[^/]+/spreadsheet/confirmation$"
+        ),
+    ),
     ("PUT", re.compile(r"^/api/procurements/[^/]+/hea/preferences$")),
     ("POST", re.compile(r"^/api/procurements/[^/]+/hea/preferences/confirmation$")),
     ("POST", re.compile(r"^/api/procurements/[^/]+/hea/evaluations$")),

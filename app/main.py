@@ -27,6 +27,7 @@ from app.modules.accounts.api.router import router as accounts_router
 from app.modules.accounts.application.service import AccountService
 from app.modules.activity.api.router import router as activity_router
 from app.modules.documents.api.router import router as documents_router
+from app.modules.documents.api.spreadsheet_router import router as spreadsheet_router
 from app.modules.documents.api.stored_router import router as stored_documents_router
 from app.modules.documents.application.ports import OriginalFiles
 from app.modules.documents.application.service import DocumentService
@@ -241,6 +242,7 @@ def create_app(
     application.include_router(procurement_router, prefix=API_PREFIX)
     application.include_router(activity_router, prefix=API_PREFIX)
     application.include_router(stored_documents_router, prefix=API_PREFIX)
+    application.include_router(spreadsheet_router, prefix=API_PREFIX)
     application.include_router(stored_hea_router, prefix=API_PREFIX)
     application.include_router(a5_intake_router, prefix=API_PREFIX)
     application.include_router(pd_router, prefix=API_PREFIX)

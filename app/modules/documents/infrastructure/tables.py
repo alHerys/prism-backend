@@ -12,6 +12,7 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -19,6 +20,8 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Text,
+    UniqueConstraint,
     Uuid,
     func,
     text,
@@ -50,6 +53,27 @@ class DocumentRow(Base):
                 "role = 'FORM_A5' AND superseded_by_id IS NULL AND removed_at IS NULL"
             ),
         ),
+        # One current OE per Pengadaan and one current Rincian Penawaran per
+        # Vendor, the same way.
+        Index(
+            "uq_documents_current_oe",
+            "procurement_id",
+            unique=True,
+            postgresql_where=text(
+                "role = 'OE' AND superseded_by_id IS NULL AND removed_at IS NULL"
+            ),
+        ),
+        Index(
+            "uq_documents_current_vendor_bid",
+            "vendor_id",
+            unique=True,
+            postgresql_where=text(
+                "role = 'VENDOR_BID' AND superseded_by_id IS NULL "
+                "AND removed_at IS NULL"
+            ),
+        ),
+        # An OE belongs to the Pengadaan; Form A5 and Penawaran to a Vendor.
+        CheckConstraint("(role = 'OE') = (vendor_id IS NULL)", name="vendor_by_role"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
@@ -247,3 +271,115 @@ class FormA5CostTotalRow(Base):
     domestic: Mapped[Decimal] = mapped_column(Numeric)
     foreign_cost: Mapped[Decimal] = mapped_column(Numeric)
     total: Mapped[Decimal] = mapped_column(Numeric)
+
+
+SPREADSHEET_KINDS = ("CATEGORY", "ITEM", "NOTE", "SUBTOTAL", "TOTAL", "EMPTY")
+SPREADSHEET_SCOPES = ("SPLIT", "COMBINED", "NONE")
+
+
+class SpreadsheetReviewRow(Base):
+    """The Evaluator's review of one OE or Rincian Penawaran table.
+
+    The table as the browser read it stays in `extraction_candidates`
+    (provider `browser`); `edits` holds every cell the Evaluator changed, with
+    its latest value, so the reviewed table is the candidate with these edits
+    applied. Saving and confirming is one command, as on the page: it raises
+    `revision` and writes the confirmed rows.
+    """
+
+    __tablename__ = "spreadsheet_reviews"
+    __table_args__ = (
+        CheckConstraint("revision >= 1", name="revision"),
+        CheckConstraint("row_count >= 1", name="row_count"),
+        CheckConstraint(
+            "status IN (" + ", ".join(f"'{s}'" for s in REVIEW_STATUSES) + ")",
+            name="status",
+        ),
+        CheckConstraint(
+            "status <> 'CONFIRMED' OR (confirmed_at IS NOT NULL AND "
+            "confirmed_by_account_id IS NOT NULL)",
+            name="confirmed",
+        ),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("documents.id", ondelete="RESTRICT"), primary_key=True
+    )
+    candidate_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("extraction_candidates.id", ondelete="RESTRICT")
+    )
+    # The table chosen in the workbook, as named by the reading.
+    sheet_id: Mapped[str] = mapped_column(String(300))
+    sheet_name: Mapped[str] = mapped_column(String(300))
+    row_count: Mapped[int] = mapped_column(Integer)
+    revision: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16))
+    # The Evaluator acknowledged the source warnings when confirming.
+    acknowledged: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false"
+    )
+    # [{row_id, field, value}]: row ids as read, values decimal text or null.
+    edits: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, default=list, server_default="[]"
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )
+    updated_by_account_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("accounts.id", ondelete="RESTRICT")
+    )
+    updated_by_name: Mapped[str] = mapped_column(String(200))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    confirmed_by_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("accounts.id", ondelete="RESTRICT")
+    )
+    confirmed_by_name: Mapped[str | None] = mapped_column(String(200))
+
+
+class ConfirmedSpreadsheetRow(Base):
+    """One row of a confirmed OE or Rincian Penawaran table: the work tree and
+    its figures. Rewritten at each confirmation; `revision` names the review
+    revision it belongs to. Figures are NULL when blank or not available."""
+
+    __tablename__ = "spreadsheet_rows"
+    __table_args__ = (
+        UniqueConstraint("document_id", "row_id", name="uq_spreadsheet_rows_row"),
+        CheckConstraint("position >= 0", name="position"),
+        CheckConstraint("level >= 0", name="level"),
+        CheckConstraint(
+            "kind IN (" + ", ".join(f"'{s}'" for s in SPREADSHEET_KINDS) + ")",
+            name="kind",
+        ),
+        CheckConstraint(
+            "scope IN (" + ", ".join(f"'{s}'" for s in SPREADSHEET_SCOPES) + ")",
+            name="scope",
+        ),
+        CheckConstraint(
+            "volume >= 0 AND unit_price_material >= 0 AND unit_price_services >= 0 "
+            "AND material >= 0 AND services >= 0 AND combined >= 0",
+            name="nonnegative",
+        ),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("spreadsheet_reviews.document_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    position: Mapped[int] = mapped_column(Integer, primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    row_id: Mapped[str] = mapped_column(String(400))
+    source_row: Mapped[int] = mapped_column(Integer)
+    parent_row_id: Mapped[str | None] = mapped_column(String(400))
+    level: Mapped[int] = mapped_column(Integer)
+    number: Mapped[str] = mapped_column(String(100))
+    kind: Mapped[str] = mapped_column(String(16))
+    scope: Mapped[str] = mapped_column(String(16))
+    description: Mapped[str] = mapped_column(Text)
+    unit: Mapped[str | None] = mapped_column(String(1000))
+    volume: Mapped[Decimal | None] = mapped_column(Numeric)
+    unit_price_material: Mapped[Decimal | None] = mapped_column(Numeric)
+    unit_price_services: Mapped[Decimal | None] = mapped_column(Numeric)
+    # Jumlah Harga Material and Jasa, or the one combined Jumlah of a total line.
+    material: Mapped[Decimal | None] = mapped_column(Numeric)
+    services: Mapped[Decimal | None] = mapped_column(Numeric)
+    combined: Mapped[Decimal | None] = mapped_column(Numeric)

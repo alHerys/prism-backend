@@ -20,11 +20,12 @@ from app.modules.extraction.service import FormA5Extraction
 from app.modules.hea.application import stored as hea
 
 from ..application import review as review_service
-from ..application import stored
+from ..application import spreadsheets, stored
 from ..application.ports import OriginalFiles
 from ..contracts import DocumentError, DocumentRole
 from ..infrastructure.validation import (
     PDF_MIME,
+    XLSX_MIME,
     StructuralContentValidator,
     decode_filename,
 )
@@ -110,6 +111,28 @@ class ReviewOut(BaseModel):
     confirmed_by: ActorOut | None
 
 
+class SheetOut(BaseModel):
+    id: str
+    name: str
+    row_count: int
+
+
+class SpreadsheetSummaryOut(BaseModel):
+    """The review of an OE or Rincian Penawaran table, without its rows
+    (`GET …/spreadsheet` has them). Saving confirms, so the revision rises at
+    each confirmation."""
+
+    revision: int
+    status: Literal["REVIEW_REQUIRED", "CONFIRMED"]
+    acknowledged: bool
+    sheet: SheetOut
+    warnings: list[str]
+    updated_at: str
+    updated_by: ActorOut
+    confirmed_at: str | None
+    confirmed_by: ActorOut | None
+
+
 class DocumentOut(BaseModel):
     id: str
     procurement_id: str
@@ -123,9 +146,12 @@ class DocumentOut(BaseModel):
     uploaded_by: ActorOut
     superseded_by: str | None
     removed_at: str | None
+    # Form A5 only; an OE or Rincian Penawaran keeps its table apart.
     extraction: ExtractionOut | None
     # Form A5 only.
     review: ReviewOut | None
+    # OE and Rincian Penawaran only.
+    spreadsheet: SpreadsheetSummaryOut | None = None
 
 
 class DocumentList(BaseModel):
@@ -134,6 +160,32 @@ class DocumentList(BaseModel):
 
 def review_json(review: review_service.Review) -> dict:
     return review_service.review_record(review)
+
+
+def _actor(actor) -> dict | None:
+    if actor is None:
+        return None
+    return {"account_id": str(actor.account_id), "name": actor.name}
+
+
+def spreadsheet_json(summary: spreadsheets.Summary) -> dict:
+    return {
+        "revision": summary.revision,
+        "status": summary.status,
+        "acknowledged": summary.acknowledged,
+        "sheet": {
+            "id": summary.sheet_id,
+            "name": summary.sheet_name,
+            "row_count": summary.row_count,
+        },
+        "warnings": list(summary.warnings),
+        "updated_at": summary.updated_at.isoformat(),
+        "updated_by": _actor(summary.updated_by),
+        "confirmed_at": summary.confirmed_at.isoformat()
+        if summary.confirmed_at
+        else None,
+        "confirmed_by": _actor(summary.confirmed_by),
+    }
 
 
 def document_json(document: stored.StoredDocument) -> dict:
@@ -167,6 +219,9 @@ def document_json(document: stored.StoredDocument) -> dict:
             "created_at": extraction.created_at.isoformat(),
         },
         "review": review_json(document.review) if document.review else None,
+        "spreadsheet": spreadsheet_json(document.spreadsheet)
+        if document.spreadsheet
+        else None,
     }
 
 
@@ -268,7 +323,7 @@ def list_documents(procurement_id: uuid.UUID, db: SessionDep) -> dict:
 @router.get(
     "/procurements/{procurement_id}/documents/{document_id}/content",
     response_class=Response,
-    responses={200: {"content": {PDF_MIME: {}}}},
+    responses={200: {"content": {PDF_MIME: {}, XLSX_MIME: {}}}},
 )
 def download_original(
     procurement_id: uuid.UUID,
@@ -424,10 +479,13 @@ def remove_document(
     db: SessionDep,
     account: CurrentAccount,
 ) -> dict:
-    """Marks the document removed; the file and its review stay readable. The
-    Hasil Evaluasi HEA is brought up to date without it."""
-    review_service.remove_document(
-        db, account, procurement_id, document_id, expected_revision
-    )
-    hea.recalculate(db, account, procurement_id)
+    """Marks the document removed; the file and its review stay readable.
+    Removing a Form A5 brings the Hasil Evaluasi HEA up to date without it."""
+    if stored.role_of(db, procurement_id, document_id) == DocumentRole.FORM_A5:
+        review_service.remove_document(
+            db, account, procurement_id, document_id, expected_revision
+        )
+        hea.recalculate(db, account, procurement_id)
+    else:
+        spreadsheets.remove(db, account, procurement_id, document_id, expected_revision)
     return document_json(stored.get_document(db, procurement_id, document_id))

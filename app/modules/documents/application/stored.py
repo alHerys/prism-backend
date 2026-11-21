@@ -24,6 +24,7 @@ from ..contracts import DocumentError, DocumentRole
 from ..infrastructure.original_files import original_key
 from ..infrastructure.tables import DocumentRow, ExtractionCandidateRow
 from . import review as reviews
+from . import spreadsheets
 from .ports import OriginalFiles, StorageUnavailable
 
 
@@ -60,6 +61,8 @@ class StoredDocument:
     extraction: Extraction | None
     # Form A5 only; None where the caller does not need it.
     review: reviews.Review | None = None
+    # OE and Rincian Penawaran only: their review, without the table.
+    spreadsheet: spreadsheets.Summary | None = None
 
 
 @dataclass(frozen=True)
@@ -92,6 +95,7 @@ def _document(
     row: DocumentRow,
     extraction: ExtractionCandidateRow | None,
     review: reviews.Review | None = None,
+    spreadsheet: spreadsheets.Summary | None = None,
 ) -> StoredDocument:
     return StoredDocument(
         id=row.id,
@@ -108,6 +112,7 @@ def _document(
         removed_at=row.removed_at,
         extraction=_extraction(extraction),
         review=review,
+        spreadsheet=spreadsheet,
     )
 
 
@@ -224,28 +229,39 @@ def list_documents(
         procurement.require_procurement(db, procurement_id)
         query = query.where(DocumentRow.procurement_id == procurement_id)
     rows = list(db.scalars(query))
+    form_a5 = [r.id for r in rows if r.role == DocumentRole.FORM_A5]
     latest: dict[uuid.UUID, ExtractionCandidateRow] = {}
-    if rows:
+    if form_a5:
+        # A spreadsheet's candidate is its whole table: read per document.
         for candidate in db.scalars(
             select(ExtractionCandidateRow)
-            .where(ExtractionCandidateRow.document_id.in_([r.id for r in rows]))
+            .where(ExtractionCandidateRow.document_id.in_(form_a5))
             .order_by(ExtractionCandidateRow.created_at, ExtractionCandidateRow.id)
         ):
             latest[candidate.document_id] = candidate
-    found = reviews.reviews_of(
-        db, [r.id for r in rows if r.role == DocumentRole.FORM_A5]
+    found = reviews.reviews_of(db, form_a5)
+    tables = spreadsheets.summaries_of(
+        db, [r.id for r in rows if r.role != DocumentRole.FORM_A5]
     )
-    return [_document(row, latest.get(row.id), found.get(row.id)) for row in rows]
+    return [
+        _document(row, latest.get(row.id), found.get(row.id), tables.get(row.id))
+        for row in rows
+    ]
 
 
 def get_document(
     db: Session, procurement_id: uuid.UUID, document_id: uuid.UUID
 ) -> StoredDocument:
-    """One document with its latest candidate and its review."""
+    """One document with its latest candidate and its review. An OE or
+    Rincian Penawaran comes with its review only; its table is read apart."""
     procurement.require_procurement(db, procurement_id)
     row = db.get(DocumentRow, document_id)
     if row is None or row.procurement_id != procurement_id:
         raise DocumentError("RESOURCE_NOT_FOUND", 404)
+    if row.role != DocumentRole.FORM_A5:
+        return _document(
+            row, None, None, spreadsheets.summaries_of(db, [row.id]).get(row.id)
+        )
     candidate = db.scalar(
         select(ExtractionCandidateRow)
         .where(ExtractionCandidateRow.document_id == document_id)
@@ -254,12 +270,7 @@ def get_document(
         )
         .limit(1)
     )
-    review = (
-        reviews.reviews_of(db, [row.id])[row.id]
-        if row.role == DocumentRole.FORM_A5
-        else None
-    )
-    return _document(row, candidate, review)
+    return _document(row, candidate, reviews.reviews_of(db, [row.id])[row.id])
 
 
 def read_original(
@@ -284,3 +295,12 @@ def read_original(
     ):
         raise DocumentError("DOCUMENT_CONTENT_INTEGRITY_FAILED", 409)
     return _document(row, None), content
+
+
+def role_of(db: Session, procurement_id: uuid.UUID, document_id: uuid.UUID) -> str:
+    """The role of a document of this Pengadaan; it never changes."""
+    procurement.require_procurement(db, procurement_id)
+    row = db.get(DocumentRow, document_id)
+    if row is None or row.procurement_id != procurement_id:
+        raise DocumentError("RESOURCE_NOT_FOUND", 404)
+    return row.role

@@ -172,8 +172,8 @@ current one in `replaces` (`409 STALE_REVISION` when that is no longer current).
 The same PDF cannot be current twice in one Pengadaan (`409
 DUPLICATE_DOCUMENT`). Owner checks use the Pengadaan and Vendor tables (`404
 PROCUREMENT_NOT_FOUND`, `404 VENDOR_NOT_FOUND`). Each upload records an
-Aktivitas `UPLOADED` with its actor. Only `FORM_A5` is accepted on this route
-for now; OE and Rincian Penawaran follow with their module.
+Aktivitas `UPLOADED` with its actor. Only `FORM_A5` is accepted on this route;
+OE and Rincian Penawaran have their own upload (below).
 
 ### Review, confirmation and removal of a Form A5
 
@@ -205,8 +205,49 @@ document `409 DOCUMENT_REMOVED` / `409 DOCUMENT_REPLACED`. Each change records a
 Aktivitas `CORRECTED`, `CONFIRMED` or `REMOVED` with its actor in the same
 transaction.
 
+### OE and Rincian Penawaran
+
+Stage 1 of the spreadsheet reader: the browser reads the XLSX and sends the
+original file together with the table it read (`SpreadsheetSheet`, its keys as
+the browser names them). The server checks the file like any XLSX upload and the
+table's shape only (types, bounds, cell addresses, decimal text, at most 20,000
+rows, parents before children); it trusts the reading itself. The table is kept
+as read in `extraction_candidates` (provider `browser`); the review in
+`spreadsheet_reviews`; the confirmed rows, with their tree and `NUMERIC`
+volume, Harga Satuan and Jumlah Harga, in `spreadsheet_rows`.
+
+| Route | Answer |
+| --- | --- |
+| `POST /api/procurements/{id}/spreadsheets` `{role: OE\|VENDOR_BID, vendor_id?, replaces?: {document_id, expected_revision}, filename, content (base64 XLSX), sheet}` | `201`, the document with `spreadsheet` |
+| `GET /api/procurements/{id}/documents/{document_id}/spreadsheet` | The review with `candidate` (as read), `reviewed` (null until confirmed) and `edits` |
+| `POST /api/procurements/{id}/documents/{document_id}/spreadsheet/confirmation` `{expected_revision, edits: [{row_id, field, value}], acknowledged}` | The document, confirmed |
+| `DELETE /api/procurements/{id}/documents/{document_id}?expected_revision=…` | The document, marked removed; file and table kept |
+
+The body is one JSON value because the backend has no multipart parser; it is
+bounded before it is decoded. An OE belongs to the Pengadaan, a Rincian
+Penawaran to a Vendor of it (`404 VENDOR_NOT_FOUND`, `422
+INVALID_DOCUMENT_ROLE`). A Pengadaan has one current OE: another upload is
+refused `409 OWNER_ESTIMATE_EXISTS` unless `replaces` names the current OE and
+the revision the page saw (`409 STALE_REVISION` otherwise). A newer Rincian
+Penawaran replaces the Vendor's older one. A table of the wrong shape is refused
+`422 INVALID_SHEET`, the file with the usual codes; nothing is stored then.
+
+Documents of role `OE` and `VENDOR_BID` carry `spreadsheet: {revision, status,
+acknowledged, sheet: {id, name, row_count}, warnings, updated_at, updated_by,
+confirmed_at, confirmed_by}` and `extraction: null`; their rows come from the
+`spreadsheet` route. The rules are the frontend's: saving confirms; the
+Evaluator changes a row's Uraian, its Material and Jasa, or the combined Jumlah
+of a total line (`422 INVALID_CELL`), figures as non-negative decimal text or
+null (`422 INVALID_VALUE`); a cell not available yet holds the confirmation
+(`422 OE_UNRESOLVED`, `422 SPREADSHEET_UNRESOLVED`), and so do unacknowledged
+source warnings (`422 WARNING_REQUIRED`). Each confirmation raises the revision
+and rewrites the confirmed rows; leaving a confirmed table unchanged changes
+nothing. Edits name rows as read (`Sheet:r12`); the page's ids carry the document
+id in front. Aktivitas (module `PRICE_DEVIATION`): `UPLOADED` (also for a
+replacement), `CONFIRMED` with the corrected cells in its details, `REMOVED`.
+
 Original files are written under a generated key
-(`documents/<uuid>/original.pdf`), never under the user's filename, and are never
+(`documents/<uuid>/original.pdf` or `.xlsx`), never under the user's filename, and are never
 replaced or deleted by the application: a replaced or removed document is only
 marked. `PRISM_STORAGE_BACKEND=local` keeps them in `PRISM_UPLOAD_ROOT/originals`
 (the `uploads` volume in compose); `s3` puts them in `PRISM_S3_BUCKET` under

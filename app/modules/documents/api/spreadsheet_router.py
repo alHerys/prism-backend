@@ -1,0 +1,231 @@
+"""OE and Rincian Penawaran: upload with the browser's reading, read the
+table, save and confirm. Removal and the original file share the document
+routes (`stored_router`).
+
+The upload is one JSON body holding the XLSX (base64) and the table the
+browser read from it, so the file and its candidate are stored in one
+transaction; the backend has no multipart parser. The body is bounded before
+it is decoded.
+"""
+
+import base64
+import binascii
+import json
+import math
+import unicodedata
+import uuid
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Request
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
+
+from app.core.database import SessionDep
+from app.core.errors import ErrorResponse
+from app.core.json_ingress import JSONLimitError, inspect_json
+from app.modules.accounts.api.guard import CurrentAccount
+
+from ..application import spreadsheets, stored
+from ..contracts import DocumentError, DocumentRole
+from ..domain.spreadsheet import Edit
+from ..infrastructure.validation import XLSX_MIME, StructuralContentValidator
+from ..spreadsheet_contracts import Sheet
+from .stored_router import (
+    DocumentOut,
+    SpreadsheetSummaryOut,
+    document_json,
+    read_bounded_body,
+    spreadsheet_json,
+)
+
+router = APIRouter(
+    tags=["dokumen"],
+    responses={
+        status: {"model": ErrorResponse} for status in (404, 409, 413, 415, 422, 503)
+    },
+)
+
+# The table as JSON: thousands of rows with their cell addresses and styles.
+SHEET_BYTES = 16 * 1024 * 1024
+SHEET_TOKENS = 4_000_000
+SHEET_DEPTH = 16
+
+Revision = Annotated[int, Field(strict=True, ge=1)]
+
+
+class ReplacesIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    document_id: uuid.UUID
+    expected_revision: Revision
+
+
+class SpreadsheetUploadIn(BaseModel):
+    """`sheet` is the browser's `SpreadsheetSheet` of the chosen table."""
+
+    model_config = ConfigDict(extra="forbid")
+    # OE or VENDOR_BID; another role is refused INVALID_DOCUMENT_ROLE.
+    role: Annotated[str, Field(max_length=32)]
+    # Rincian Penawaran only.
+    vendor_id: uuid.UUID | None = None
+    # Ganti OE only: the current OE and the revision the page saw.
+    replaces: ReplacesIn | None = None
+    filename: Annotated[str, Field(max_length=1024)]
+    # The original XLSX, base64.
+    content: str
+    sheet: Sheet
+
+
+def _filename(value: str) -> str:
+    if (
+        not value.strip()
+        or len(value) > 255
+        or any(unicodedata.category(c) == "Cc" for c in value)
+        or "/" in value
+        or "\\" in value
+    ):
+        raise DocumentError("INVALID_DOCUMENT_FILENAME")
+    return value
+
+
+def _upload_limit(max_upload: int) -> int:
+    return 4 * math.ceil(max_upload / 3) + SHEET_BYTES + 64 * 1024
+
+
+def _parse(body: bytes) -> tuple[SpreadsheetUploadIn, dict[str, Any]]:
+    try:
+        inspect_json(body, max_depth=SHEET_DEPTH, max_tokens=SHEET_TOKENS)
+    except JSONLimitError as exc:
+        raise DocumentError(exc.code, exc.status) from exc
+    try:
+        upload = SpreadsheetUploadIn.model_validate_json(body)
+    except ValidationError as exc:
+        # Shape only: the browser's reading is trusted in stage 1.
+        raise DocumentError("INVALID_SHEET") from exc
+    # Kept exactly as the browser sent it, once its shape is known to be right.
+    return upload, json.loads(body)["sheet"]
+
+
+@router.post(
+    "/procurements/{procurement_id}/spreadsheets",
+    status_code=201,
+    response_model=DocumentOut,
+)
+async def upload_spreadsheet(
+    procurement_id: uuid.UUID,
+    request: Request,
+    db: SessionDep,
+    account: CurrentAccount,
+) -> dict:
+    """Uploads an OE or a Rincian Penawaran XLSX with the table the browser
+    read from it. A second OE needs `replaces`; a newer Rincian Penawaran
+    replaces the Vendor's older one."""
+    settings = request.app.state.settings
+    body = await read_bounded_body(request, _upload_limit(settings.max_upload_bytes))
+    upload, sheet = await run_in_threadpool(_parse, body)
+    if upload.role not in (DocumentRole.OE, DocumentRole.VENDOR_BID):
+        raise DocumentError("INVALID_DOCUMENT_ROLE")
+    name = _filename(upload.filename)
+    validator = StructuralContentValidator()
+    extension, content_type = validator.describe(name, XLSX_MIME)
+    if extension != "xlsx":
+        raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
+    try:
+        content = base64.b64decode(upload.content, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise DocumentError("DOCUMENT_UNREADABLE") from exc
+    if len(content) > settings.max_upload_bytes:
+        raise DocumentError("DOCUMENT_TOO_LARGE", 413)
+    await run_in_threadpool(validator.validate, content, "xlsx")
+    document_id = await run_in_threadpool(
+        spreadsheets.upload,
+        db,
+        account,
+        request.app.state.original_files,
+        spreadsheets.NewSpreadsheet(
+            procurement_id=procurement_id,
+            role=DocumentRole(upload.role),
+            vendor_id=upload.vendor_id,
+            filename=name,
+            content_type=content_type,
+            content=content,
+            sheet=sheet,
+            replaces=upload.replaces.document_id if upload.replaces else None,
+            replaces_revision=upload.replaces.expected_revision
+            if upload.replaces
+            else None,
+        ),
+    )
+    return document_json(stored.get_document(db, procurement_id, document_id))
+
+
+class EditIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # As read by the browser, without the document prefix the page adds.
+    row_id: Annotated[str, Field(max_length=400)]
+    field: Literal["description", "material", "services", "combined"]
+    # Decimal text or null for a figure; text for a description.
+    value: Annotated[str, Field(max_length=20_000)] | None
+
+
+class EditOut(BaseModel):
+    row_id: str
+    field: str
+    value: str | None
+
+
+class SpreadsheetTableOut(SpreadsheetSummaryOut):
+    """The table as the browser read it, and as reviewed (null until first
+    confirmed): the candidate with every cell the Evaluator changed."""
+
+    candidate: dict[str, Any]
+    reviewed: dict[str, Any] | None
+    edits: list[EditOut]
+
+
+class ConfirmSpreadsheetIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: Revision
+    edits: Annotated[list[EditIn], Field(max_length=60_000)]
+    acknowledged: bool
+
+
+DOCUMENT = "/procurements/{procurement_id}/documents/{document_id}"
+
+
+@router.get(DOCUMENT + "/spreadsheet", response_model=SpreadsheetTableOut)
+def read_spreadsheet(
+    procurement_id: uuid.UUID, document_id: uuid.UUID, db: SessionDep
+) -> dict:
+    table = spreadsheets.get_table(db, procurement_id, document_id)
+    return {
+        **spreadsheet_json(table.summary),
+        "candidate": table.candidate,
+        "reviewed": table.reviewed,
+        "edits": [
+            {"row_id": e.row_id, "field": e.field, "value": e.value}
+            for e in table.edits
+        ],
+    }
+
+
+@router.post(DOCUMENT + "/spreadsheet/confirmation", response_model=DocumentOut)
+def confirm_spreadsheet(
+    procurement_id: uuid.UUID,
+    document_id: uuid.UUID,
+    body: ConfirmSpreadsheetIn,
+    db: SessionDep,
+    account: CurrentAccount,
+) -> dict:
+    """Saves the changed cells and confirms the table, as the page's Simpan
+    and its confirmation on leaving. Without changes, a confirmed table stays
+    as it is."""
+    spreadsheets.confirm(
+        db,
+        account,
+        procurement_id,
+        document_id,
+        body.expected_revision,
+        [Edit(e.row_id, e.field, e.value) for e in body.edits],
+        body.acknowledged,
+    )
+    return document_json(stored.get_document(db, procurement_id, document_id))
