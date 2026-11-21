@@ -17,6 +17,7 @@ from app.core.database import SessionDep
 from app.core.errors import ErrorResponse
 from app.modules.accounts.api.guard import CurrentAccount
 from app.modules.extraction.service import FormA5Extraction
+from app.modules.hea.application import stored as hea
 
 from ..application import review as review_service
 from ..application import stored
@@ -401,15 +402,17 @@ def confirm_review(
     db: SessionDep,
     account: CurrentAccount,
 ) -> dict:
-    """Confirms the figures of this revision; every warning must be verified."""
-    review_service.confirm_review(
+    """Confirms the figures of this revision; every warning must be verified.
+    A new confirmation brings the Hasil Evaluasi HEA up to date with it."""
+    if review_service.confirm_review(
         db,
         account,
         procurement_id,
         document_id,
         body.expected_revision,
         body.verified_issue_ids,
-    )
+    ):
+        hea.recalculate(db, account, procurement_id)
     return document_json(stored.get_document(db, procurement_id, document_id))
 
 
@@ -421,8 +424,10 @@ def remove_document(
     db: SessionDep,
     account: CurrentAccount,
 ) -> dict:
-    """Marks the document removed; the file and its review stay readable."""
+    """Marks the document removed; the file and its review stay readable. The
+    Hasil Evaluasi HEA is brought up to date without it."""
     review_service.remove_document(
         db, account, procurement_id, document_id, expected_revision
     )
+    hea.recalculate(db, account, procurement_id)
     return document_json(stored.get_document(db, procurement_id, document_id))

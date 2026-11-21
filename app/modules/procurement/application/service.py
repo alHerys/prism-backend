@@ -175,8 +175,12 @@ def add_vendor(
     return _vendor(vendor), row.revision
 
 
-def require_procurement(db: Session, procurement_id: uuid.UUID) -> None:
-    if db.get(ProcurementRow, procurement_id) is None:
+def require_procurement(
+    db: Session, procurement_id: uuid.UUID, *, lock: bool = False
+) -> None:
+    """With `lock`, the Pengadaan row stays locked until the transaction ends;
+    commands that recalculate HEA take it first, as the calculation does."""
+    if db.get(ProcurementRow, procurement_id, with_for_update=lock) is None:
         raise ProcurementError("PROCUREMENT_NOT_FOUND")
 
 

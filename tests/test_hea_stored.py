@@ -199,8 +199,10 @@ def test_signed_in_evaluator_goes_from_pengadaan_to_a_hasil_evaluasi(
         prefs = preferences(client, procurement_id, 0, "0.25", "0.075")
         assert prefs["confirmed"] and prefs["confirmed_by"]["name"] == "Dewi Anggraini"
 
+        # Confirming the Preferensi calculated already; the same inputs give
+        # that result back.
         response = evaluate(client, procurement_id, prefs["revision"], selection(a, b))
-        assert response.status_code == 201, response.text
+        assert response.status_code == 200, response.text
         result = response.json()
 
     assert result["status"] == "COMPLETE"
@@ -373,7 +375,9 @@ def test_calculating_checks_the_revisions_it_was_based_on(
     # At its new revision it is not confirmed yet.
     response = evaluate(first, procurement, 2, selection(corrected.json(), b))
     assert (response.status_code, code(response)) == (422, "CONFIRMATION_REQUIRED")
-    assert first.get("/api/hea/evaluations").json()["items"] == []
+    # Only the two Preferensi confirmations recorded a result.
+    listed = first.get("/api/hea/evaluations").json()["items"]
+    assert [e["snapshot"]["preferences"]["revision"] for e in listed] == [2, 1]
 
 
 def test_only_current_confirmed_form_a5_are_calculated(first, procurement):
@@ -434,8 +438,9 @@ def test_vendors_without_a_selected_form_a5_make_a_peringkat_parsial(
 
 def test_the_same_inputs_give_the_latest_result_back(first, second, procurement, two):
     prefs = preferences(first, procurement, 0, "0.25", "0.075")
+    # Confirming the Preferensi calculated already.
     created = evaluate(first, procurement, prefs["revision"], selection(*two))
-    assert created.status_code == 201
+    assert created.status_code == 200
     again = evaluate(second, procurement, prefs["revision"], selection(*reversed(two)))
     assert again.status_code == 200
     assert again.json() == created.json()
@@ -465,14 +470,16 @@ def test_an_old_result_stays_as_it_was_after_its_form_a5_is_corrected(
         },
     ).json()
     newer = preferences(second, procurement, 1, "0.2", "0.075")
+    # Each confirmation brought HEA up to date; this is the latest result.
     new = evaluate(second, procurement, newer["revision"], selection(corrected, b))
-    assert new.status_code == 201, new.text
+    assert new.status_code == 200, new.text
 
     listed = first.get(f"/api/procurements/{procurement}/hea/evaluations").json()[
         "items"
     ]
-    assert [e["id"] for e in listed] == [new.json()["id"], old["id"]]
-    assert listed[1] == old
+    assert len(listed) == 3
+    assert listed[0]["id"] == new.json()["id"]
+    assert listed[-1] == old
     assert listed[0]["created_by"]["name"] == "Raka Evaluator"
     assert old["snapshot"]["documents"][1]["review"]["values"]["hpb"] == "1000000000"
 

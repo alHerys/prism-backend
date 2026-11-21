@@ -269,6 +269,14 @@ session. `tests/test_hea_equivalence.py` compares the server with the frontend's
 browser calculator on its synthetic Pengadaan (`tests/fixtures/hea-equivalence.json`,
 written by the frontend test `hea-equivalence.test.ts`).
 
+Commands that may change HEA bring it up to date in their own transaction, as
+`refreshHEA` does in the frontend: confirming new Preferensi, confirming or
+removing a Form A5, and adding a Vendor recalculate from every confirmed current
+Form A5 of the Pengadaan (`stored.recalculate`). The command and its result are
+saved together or not at all. Nothing is calculated without confirmed Preferensi
+or a confirmed Form A5, and the same inputs as the latest result record nothing
+new. These commands lock the Pengadaan row first, as the calculation does.
+
 ## Database
 
 `app.core.database` owns the engine. Modules declare tables on its `Base`,

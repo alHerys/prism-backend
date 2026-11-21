@@ -61,8 +61,10 @@ def test_server_hea_is_the_browser_calculators(first, case):  # noqa: F811
         case["preferences"]["preferensi_barang"],
         case["preferences"]["preferensi_jasa"],
     )
+    # Confirming the Preferensi calculated already; the same inputs give that
+    # result back.
     response = evaluate(first, procurement, prefs["revision"], selection(*documents))
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     result = response.json()
     expected = case["expected"]
 

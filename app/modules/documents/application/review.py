@@ -332,7 +332,9 @@ def reviews_of(db: Session, document_ids: list[uuid.UUID]) -> dict[uuid.UUID, Re
 def _locked_document(
     db: Session, procurement_id: uuid.UUID, document_id: uuid.UUID
 ) -> DocumentRow:
-    procurement.require_procurement(db, procurement_id)
+    # The Pengadaan first: a command may go on to recalculate HEA, which locks
+    # the Pengadaan and then its documents.
+    procurement.require_procurement(db, procurement_id, lock=True)
     row = db.get(DocumentRow, document_id, with_for_update=True)
     if row is None or row.procurement_id != procurement_id or row.role != "FORM_A5":
         raise DocumentError("RESOURCE_NOT_FOUND", 404)
@@ -450,7 +452,8 @@ def confirm_review(
     document_id: uuid.UUID,
     expected_revision: int,
     verified_issue_ids: list[str],
-) -> None:
+) -> bool:
+    """`True` when the review was confirmed now, `False` when it already was."""
     document = _locked_document(db, procurement_id, document_id)
     _current(document)
     row = _review_row(db, account, document_id)
@@ -458,7 +461,7 @@ def confirm_review(
     if any(getattr(row, f) is None for f in rules.A5_FIGURES):
         raise DocumentError("REVIEW_VALUES_REQUIRED")
     if row.status == "CONFIRMED":
-        return
+        return False
     known = [w["id"] for w in row.warnings]
     supplied = set(verified_issue_ids)
     if len(supplied) != len(verified_issue_ids) or supplied - set(known):
@@ -482,6 +485,7 @@ def confirm_review(
         procurement_id=procurement_id,
         details={"document_id": str(document_id), "revision": row.revision},
     )
+    return True
 
 
 def remove_document(

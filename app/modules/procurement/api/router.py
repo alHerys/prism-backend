@@ -10,6 +10,7 @@ from app.core.database import SessionDep
 from app.core.errors import ErrorResponse
 from app.modules.accounts.api.guard import CurrentAccount
 from app.modules.activity.api.router import ActivityOut, activity_json
+from app.modules.hea.application import stored as hea
 
 from ..application import service
 from ..application.models import NewProcurement, Procurement, Vendor
@@ -133,6 +134,8 @@ def add_vendor(
     db: SessionDep,
     account: CurrentAccount,
 ) -> dict:
+    """A new Vendor brings the Hasil Evaluasi HEA up to date: without a Form A5
+    it is left out of the ranking."""
     vendor, revision = service.add_vendor(
         db,
         account,
@@ -140,4 +143,5 @@ def add_vendor(
         body.name,
         expected_revision=body.expected_revision,
     )
+    hea.recalculate(db, account, procurement_id)
     return {**vendor_json(vendor), "procurement_revision": revision}

@@ -228,6 +228,7 @@ def confirm_preferences(
         procurement_id=procurement_id,
         details={"preference_revision": row.revision},
     )
+    recalculate(db, account, procurement_id)
     return _preferences(procurement_id, row)
 
 
@@ -512,6 +513,53 @@ def evaluate(
     )
     db.refresh(row)
     return _evaluation(db, row), True
+
+
+def recalculate(
+    db: Session, account: Account, procurement_id: uuid.UUID
+) -> Evaluation | None:
+    """Brings HEA up to date after a command that may change its inputs.
+
+    The frontend's `refreshHEA`: with confirmed Preferensi, calculates from
+    every confirmed current Form A5 of the Pengadaan, at the revisions saved
+    now. Callers run it in the transaction of the command, so the command and
+    its result are saved together or not at all. Nothing is calculated without
+    confirmed Preferensi or a confirmed Form A5, and the same inputs as the
+    latest result record nothing new.
+    """
+    _procurement(db, procurement_id, lock=True)
+    preference_row = db.get(HEAPreferenceRow, procurement_id, with_for_update=True)
+    if preference_row is None or not preference_row.confirmed:
+        return None
+    eligible = db.execute(
+        select(DocumentRow.id, FormA5ReviewRow.revision)
+        .join(FormA5ReviewRow, FormA5ReviewRow.document_id == DocumentRow.id)
+        .join(VendorRow, VendorRow.id == DocumentRow.vendor_id)
+        .where(
+            DocumentRow.procurement_id == procurement_id,
+            VendorRow.procurement_id == procurement_id,
+            DocumentRow.role == "FORM_A5",
+            DocumentRow.removed_at.is_(None),
+            DocumentRow.superseded_by_id.is_(None),
+            FormA5ReviewRow.status == "CONFIRMED",
+        )
+    ).all()
+    if not eligible:
+        return None
+    try:
+        evaluation, _ = evaluate(
+            db,
+            account,
+            procurement_id,
+            expected_preferences_revision=preference_row.revision,
+            documents=[SelectedDocument(*document) for document in eligible],
+        )
+    except HEAError as exc:
+        # The domain left every Vendor out; there is no ranking to record.
+        if exc.code == "NO_VALID_VENDORS":
+            return None
+        raise
+    return evaluation
 
 
 def _result_record(row: HEAEvaluationVendorRow) -> dict[str, Any]:
