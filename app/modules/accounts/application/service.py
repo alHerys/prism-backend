@@ -26,7 +26,8 @@ from .models import (
 MIN_PASSWORD_LENGTH = 12
 MAX_PASSWORD_LENGTH = 1024
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-USERNAME = re.compile(r"^[a-z0-9._-]{3,64}$")
+# Words may be separated by one space, so a username can read like a name.
+USERNAME = re.compile(r"^(?=.{3,64}$)[a-z0-9._-]+( [a-z0-9._-]+)*$")
 
 
 def normalize_identifier(identifier: str) -> str:
@@ -191,7 +192,8 @@ class AccountService:
             raise AccountAdminError("Email anggota tidak valid.")
         if role == "ADMIN" and not USERNAME.match(normalized):
             raise AccountAdminError(
-                "Username Admin PRISM: 3–64 huruf kecil, angka, titik, - atau _."
+                "Username Admin PRISM: 3–64 karakter; huruf, angka, titik, -, _ "
+                "atau satu spasi di antara kata."
             )
         if self._find(db, normalized) is not None:
             raise AccountAdminError("Email atau username itu sudah dipakai Akun lain.")

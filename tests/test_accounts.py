@@ -156,6 +156,40 @@ def test_admin_signs_in_with_username(client):
     assert body["account"]["role"] == "ADMIN"
 
 
+def test_admin_username_may_contain_single_spaces(client, database, accounts):
+    created = run_cli(
+        database,
+        accounts,
+        "create-admin",
+        "--name",
+        "Admin Dua Kata",
+        "--username",
+        "Admin Dua Kata",
+        passwords=(ADMIN_PASSWORD, ADMIN_PASSWORD),
+    )
+    assert created == 0
+    body = sign_in(
+        client, identifier=" admin DUA kata ", password=ADMIN_PASSWORD
+    ).json()
+    assert body["status"] == "SIGNED_IN"
+    assert body["account"]["username"] == "admin dua kata"
+
+
+@pytest.mark.parametrize("username", ["ab", "dua  spasi", "admin@uji", "a" * 65])
+def test_admin_username_outside_the_rule_is_refused(database, accounts, username):
+    refused = run_cli(
+        database,
+        accounts,
+        "create-admin",
+        "--name",
+        "Admin Uji",
+        "--username",
+        username,
+        passwords=(ADMIN_PASSWORD, ADMIN_PASSWORD),
+    )
+    assert refused != 0
+
+
 def test_unknown_identifier_and_wrong_password_answer_the_same(client):
     unknown = sign_in(client, identifier="tidak-ada@contoh.test")
     wrong = sign_in(client, password="password-yang-salah")
