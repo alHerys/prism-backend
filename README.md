@@ -1,0 +1,624 @@
+# PRISM Backend
+
+Local HEA and Price Deviation demo API using Python 3.14 and FastAPI.
+
+## Setup
+
+Run these commands from the backend repository. Use a Python 3.14 interpreter;
+on the initial development machine its path is `/opt/homebrew/bin/python3.14`.
+
+```sh
+python3.14 -m venv .venv
+.venv/bin/python -m pip install -r requirements-dev.txt
+```
+
+The dependency pins were validated on CPython 3.14 on macOS arm64. Other
+platforms have not been verified. For runtime dependencies only, install
+`requirements.txt` instead.
+
+## Run
+
+```sh
+.venv/bin/python -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
+```
+
+`GET /health` returns `200` with `{"status":"ok"}`. This is an application
+liveness check. It does not report readiness of future providers or storage.
+OpenAPI documentation is available at `/docs`.
+
+Configuration uses environment variables prefixed with `PRISM_`. An optional
+local `.env` file is read from the working directory; environment variables
+take precedence. See `.env.example` for non-secret defaults. CORS origins are
+an explicit JSON array, defaulting to `["http://localhost:5173"]`; wildcard
+origins are rejected. Cross-origin requests permit GET, POST and PUT with
+Content-Type and X-Document-Filename, without credentials.
+
+## Verify
+
+```sh
+.venv/bin/python -m pytest
+.venv/bin/python -m pip check
+.venv/bin/python -m ruff check .
+.venv/bin/python -m ruff format --check .
+```
+
+Tests run without external providers, databases, or internal documents.
+Local environments, secrets, runtime files, and caches are excluded from Git.
+
+## HEA domain
+
+`app.modules.hea.domain` exposes `calculate_vendor` and `evaluate_vendors`.
+Inputs and results are frozen dataclasses; numeric input must be finite `Decimal`
+values, with percentages normalized to ratios from 0 to 1. Form data and the
+procurement-wide preference pair must explicitly have `CONFIRMED` status.
+Constructing an input object does not itself validate or confirm it.
+
+`SAMPLE_POLICY` is provisional and contains versioned thresholds, not preference
+values. Calculations use an isolated 50-digit Decimal context and round only the
+display amount to whole currency units using `ROUND_HALF_UP`. Rankings use the
+unquantized result. Exact ties share a rank (1, 1, 3) without a tiebreaker.
+
+`HEAValidationError.issues` provides field/error-code pairs. Group identity errors
+or invalid shared preferences/policy reject the evaluation. Invalid vendors are
+excluded with reasons; result status distinguishes `COMPLETE`, `PARTIAL`, and
+`NO_VALID_VENDORS`. Negative amounts are provisionally blocked; confirmed zero
+amounts are allowed. Decimal capacity failures are explicit validation errors.
+
+The caller supplies the evaluation ID. Returned snapshots retain input, source
+reference, preference and policy information. HTTP endpoints, evaluator review,
+source parsing, storage, and export are not implemented by this domain package.
+
+## HEA boundary contracts
+
+`app.modules.hea.contracts.extraction` defines immutable Pydantic candidate
+schemas. The independently synthetic `examples/form_a5_payload.json` demonstrates
+extractor output only; its evidence is fictional and it is not a confirmed input.
+All five field slots are required even when a field is missing. Normalized
+numbers are finite decimal strings and percentages are ratios. Unreadable values
+retain raw text, a null normalized value, and a review status, never an assumed zero.
+
+`FormA5Extractor.extract(document_id=..., pdf_content=...)` is an async protocol
+in `contracts.ports`. It returns `FormA5ExtractionPayload`; the application wraps
+it in `FormA5ExtractionCandidate` with its own procurement/vendor/document IDs.
+Document provenance must match the envelope. The real local PDF adapter is
+implemented; external Novita/provider compatibility remains unverified.
+
+`contracts.review` defines value-only `FormA5ReviewInput` and
+`ProcurementPreferenceInput` request schemas. They reject caller-supplied identity
+and confirmation fields. There are no default preference values.
+
+`contracts.mapping` maps internal `FormA5ReviewSnapshot` and
+`ProcurementPreferenceSnapshot` records to domain inputs only when their status
+is the internal `ReviewStatus.CONFIRMED` enum. Neither a candidate nor a request
+schema can be passed to those mappers. Mapping preserves values as `Decimal`;
+financial validity is still enforced by domain calculation entrypoints.
+
+Constructing an internal snapshot does not prove evaluator confirmation. The
+application workflow below owns that state. Boundary contracts alone do not
+implement confirmation, PDF extraction or persistence.
+
+## HEA review workflow and API
+
+Application-owned revisions, explicit document/preference confirmation and
+immutable evaluations use **in-memory storage, per application instance**. Use one
+backend process. Restart/reload loses all procurement, review and result records.
+This is not persistent storage, a production audit trail or authenticated evaluator
+identity. Authentication is not implemented for the local demo.
+
+Internal application ingress allocates document references and binds extractor
+payloads to them. Document upload now exists separately, as described below;
+there is no public candidate injection endpoint. Local PDF and XLSX extraction
+is implemented; external AI provider compatibility remains unverified. An allocated
+reference with `candidate_available=false` may be an internal placeholder or an
+uploaded source awaiting extraction. Check document metadata for stored bytes.
+Fake extraction exists only in tests.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/hea/procurements` | Create from `name` |
+| POST | `/hea/procurements/{p}/vendors` | Create vendor from `name` |
+| GET | `/hea/procurements/{p}` | Procurement overview |
+| GET / PUT | `/hea/procurements/{p}/documents/{d}/review` | Read / save full review |
+| POST | `/hea/procurements/{p}/documents/{d}/confirm` | Confirm document revision |
+| PUT | `/hea/procurements/{p}/preferences` | Save both preferences |
+| POST | `/hea/procurements/{p}/preferences/confirm` | Confirm preferences |
+| POST | `/hea/procurements/{p}/evaluations` | Select documents and calculate |
+| GET | `/hea/procurements/{p}/evaluations/{e}` | Read immutable evaluation |
+
+IDs are application-generated UUIDs. Review responses wrap
+`{"record": ..., "validation_issues": [...]}`. The record contains original
+candidate, nullable draft values, revision/status, notices, corrections,
+confirmation history and currently verified notice IDs. The overview includes
+vendors/documents, preferences and evaluation summaries. Absent preferences have
+revision 0, null values and REVIEW_REQUIRED status.
+
+All five review values must be supplied together. Financial JSON values are finite
+decimal strings; ratios are 0–1. No partial form-save or preference defaults are
+provided. Requests reject extra fields, including caller identity/status. Missing
+values remain null, never zero. Value validation uses domain rules without
+calculating or declaring a record confirmed.
+
+Saves and confirmation name `expected_revision`; evaluations also name expected
+preference and selected document revisions. Changes advance revision and cancel
+active confirmation/notice verification. Identical text is a no-op; `"1"` and
+`"1.0"` are different representations. Repeat confirmation is idempotent. Known
+ambiguity, vendor-name differences and supplied subtotal findings require explicit
+notice verification; verification cannot waive invalid financial values. The local PDF parser reports subtotal discrepancies within its supported layout;
+it is not a general detector for arbitrary PDF layouts.
+
+Evaluations explicitly select document IDs, at most one per vendor; a newer
+document is never chosen automatically. Confirmed preferences apply to all selected
+vendors. Unconfirmed documents are excluded before mapping/calculation. Results
+distinguish COMPLETE, PARTIAL and NO_VALID_VENDORS; numeric-capacity failures are
+explicit exclusions. Snapshots retain selected revisions, review evidence and
+domain input/preference/policy. Edits never mutate previous results. Calculation
+leaves confirmed documents CONFIRMED.
+
+Creates/evaluations return 201; reads, saves and confirmation return 200. Errors
+use `{"error":{"code":"...","message":"...","issues":[]}}`: 404 for missing
+resources in the procurement, 409 for revision/confirmation/duplicate-vendor
+conflicts, and 422 for invalid commands/financial values. Errors omit raw rejected
+input and Pydantic context. Document/financial payloads are not logged.
+
+### Try and verify
+
+Start with the Run command above and open `/docs`. Creating a procurement/vendor
+and saving/confirming preferences is available. Upload a source and invoke its
+local extraction route before reviewing the candidate. There is no runtime fake
+or public candidate injection endpoint. [`examples/hea_review_requests.json`](examples/hea_review_requests.json)
+contains fictional commands; replace its document UUID with a registered ID.
+
+The complete review → confirmation → evaluation → correction → new evaluation
+flow is reproducible using independent synthetic HTTP integration tests:
+
+```sh
+.venv/bin/python -m pytest tests/test_hea_api.py::test_full_http_flow_preserves_decimal_strings_source_and_old_results -v
+.venv/bin/python -m pytest tests/test_hea_api.py -v
+```
+
+The fixture uses a test-only fake extractor and registers its payload internally.
+It does not read a PDF, contact a provider, establish extraction accuracy, or prove
+compatibility with Novita. Shared contracts remain at workspace
+`docs/data-contracts.md`, outside this Git repository.
+
+
+## Document foundation
+
+PDF Form A5 and XLSX OE/vendor bids can be uploaded and traced without extraction.
+The document module imports no HEA calculation objects. An injected owner directory
+checks application procurement/vendor records; current demo composition bridges
+the HEA in-memory directory. Later Price Deviation use cases can consume this
+neutral document/ownership boundary. Form A5 uploads register the same generated
+document ID in HEA, with the vendor name from the directory. They create no
+candidate, review or financial values. OE and vendor bids have source references
+only. Novita/provider compatibility remains unverified.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/documents/procurements/{p}` | Upload raw binary source |
+| GET | `/documents/procurements/{p}` | List source metadata |
+| GET | `/documents/procurements/{p}/{d}` | Read source metadata |
+
+POST requires query `role` and, for vendor documents, `vendor_id`. `FORM_A5`
+requires PDF plus vendor; `OE` requires XLSX without vendor; `VENDOR_BID` requires
+XLSX plus vendor. The body is raw binary, not multipart. Content-Type must be
+`application/pdf` or
+`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, matching
+filename extension and validated content. `X-Document-Filename` is a required
+ASCII header containing a percent-encoded UTF-8 filename: at most 2048 encoded
+bytes and 255 decoded Unicode characters. Malformed percent escapes, invalid UTF-8,
+blank names and control characters including NUL/CR/LF are rejected. The decoded
+filename is metadata only; traversal strings never control storage paths.
+
+With an independently created PDF and procurement/vendor UUIDs from the HEA API:
+
+```sh
+curl --request POST \
+  'http://127.0.0.1:8000/documents/procurements/PROCUREMENT_UUID?role=FORM_A5&vendor_id=VENDOR_UUID' \
+  --header 'Content-Type: application/pdf' \
+  --header 'X-Document-Filename: Fictional%20Form%20A5.pdf' \
+  --data-binary @/absolute/path/to/fictional-form-a5.pdf
+```
+
+Replace the UUID placeholders. Responses return generated document ID, ownership,
+role, original filename, canonical MIME, actual byte size, SHA-256, UTC upload
+timestamp, storage state and optional cleanup timestamp. They expose no path,
+parser object or document content. Identical uploads receive distinct IDs; there
+is no automatic replacement, deduplication or newest-source selection.
+
+`PRISM_MAX_UPLOAD_BYTES` defaults to 10485760 (10 MiB) and must be positive. Actual
+streamed bytes are capped before parsing, including chunked requests and false
+Content-Length values. Filename-extension/MIME/signature mismatch returns 415;
+size returns 413; corrupt, empty, encrypted, macro-bearing or over-budget sources
+return 422. Unknown/foreign ownership returns 404; storage/publication failure
+returns 503. Errors use the existing safe envelope and omit source bytes, filenames,
+parser diagnostics and local paths. No header/document logging is added.
+
+Validation is structural, not extraction, malware scanning or a guarantee of all
+PDF content-stream readability. PDFs use a strict parser, require a catalog/page
+tree with 1–500 pages and reject encryption, including an empty password. Text,
+content streams, JavaScript and attachments are not executed or extracted. XLSX
+validation preflights ZIP metadata before XML deep reads: at most 4096 entries,
+50 MiB expanded total and 10 MiB per entry. Actual bounded reads check CRC/expanded
+size. Duplicate/unsafe ZIP paths, symlinks, encrypted ZIP/OLE containers and
+unsupported compression are rejected. OPC/workbook/worksheet relationships and
+content types are validated. Macro/VBA/XLM content is rejected based on actual
+parts, content types and relationships, even when renamed `.xlsx`. XML DTD/entity
+and external entity expansion are forbidden. Worksheets have at most 32 sheets,
+100000 rows, 256 columns and 500000 actual cells across the workbook; dimensions
+and actual coordinates/counts are checked. XML depth is limited to 128 and nodes
+to 1000000 per part. These are technical demo limits, not procurement rules.
+
+Well-formed external workbook/link relationships, including legacy link metadata,
+are accepted as inert source data. Validation never fetches or dereferences their
+targets, runs formula values or follows external links. Accepting a relationship
+does not establish trust in its target. No AI provider or workbook extraction
+library is required for this package.
+
+Original bytes are written under
+`backend/.runtime/uploads/<generated-session>/<generated-document-id>/source.pdf`
+or `source.xlsx`, with a generated staging file and atomic publication. Runtime
+files are ignored by Git and separate from project data. The root defaults to
+this backend path independently of the working directory; `PRISM_UPLOAD_ROOT`
+can configure a private absolute runtime location. Paths reject symlinks; source
+reads require regular files, check immutable byte size/hash, and return a controlled
+409 when missing, cleaned or altered. Filenames never determine filesystem paths.
+
+Metadata/reference publication holds document then owner-directory locks; HEA never
+calls back into the document service. Mutation failure rolls back the newly created
+metadata and HEA reference, then removes source/staging files. Failed rollback
+quarantines only that new ID from both public APIs and records internal repair
+steps; no 201/success record is returned. `pending_repairs` and
+`retry_cleanup_orphans()` expose safe internal operational repair state. They only
+operate on this app/session's generated references, never earlier reviews/results.
+
+`DocumentService.cleanup(procurement_id, document_id)` is internal and explicit.
+It removes source bytes and retains a `CLEANED` metadata tombstone with ID/hash,
+ownership and timestamps. Repeated cleanup is idempotent; unlink failure returns
+503 and leaves AVAILABLE. HEA references, review history and evaluation snapshots
+are retained. A cleaned source cannot be reread for extraction. No public source
+download, delete or status-setting endpoint exists. Graceful application
+shutdown attempts cleanup of its own sources/session only. Crash termination may
+leave files behind: after confirming a process is stopped, an operator may remove
+that exact generated session directory. Never bulk-delete arbitrary runtime paths.
+
+State and repair tracking are per app, one process, and memory only; restart/reload
+loses all records. Runtime files are not persistence and must not be relied upon
+after restart. Production retention, auth, malware scanning and durable audits
+remain deferred. Default tests build fictional PDF and OOXML ZIP fixtures without
+reading internal project documents.
+
+
+### Local Form A5 extraction
+
+After uploading a `FORM_A5` PDF, call the generated UUID with an empty body:
+
+```sh
+curl --request POST \
+  'http://127.0.0.1:8000/hea/procurements/PROCUREMENT_UUID/documents/DOCUMENT_UUID/extract'
+```
+
+This returns a review candidate (201), never evaluator confirmation. Financial
+calculations still require explicit review and preference confirmation. Five
+fields are read from a recognized one-page Form A5 table: I/II `Sub Jumlah`, cost
+column c (`Total`), TKDN column d, and section B `Komponen Bukan Biaya`. Section C
+quoted price is excluded from KNB. Actual table rules, coherent unique headings,
+title and sections bind the cells; overlapping or independent numeric fragments
+are not joined. Recognized comma-group/dot-decimal and dot-group/comma-decimal
+layouts preserve raw evidence. No OCR, format guessing, formula execution, external
+fetch, provider or macro execution occurs. Unknown layouts, scans and admitted
+multipage documents create five missing fields plus a required review notice.
+Invoked PDF Form XObjects are unsupported; logo Image XObjects remain inert.
+Exact subtotal discrepancies become notices, including a difference of one unit.
+
+The review record includes an immutable extraction run ID, source ID/hash, parser
+version, UTC start/end, diagnostic notes and initial candidate revision. Corrections
+preserve this run. Registered vendor identity remains application owned; a detected
+name mismatch requires review. A second candidate returns 409. Foreign/missing
+sources return 404; cleaned/changed sources and mismatched identities return 409;
+wrong roles and nonempty streamed request bodies return 422. Technical parser caps
+return `EXTRACTION_LIMIT_EXCEEDED` without publishing a candidate or run. Unexpected
+adapter failures and malformed output use sanitized errors. Publication rereads
+actual source bytes under the document lock before the HEA CAS. Candidate and run
+are one immutable record; failure rolls back only the new review, quarantines it
+if compensation fails, and preserves uploaded identity, metadata and old snapshots.
+`repair_review_publication(document_id)` is an internal scoped repair operation.
+
+Each app permits one active worker and zero waiting requests (503
+`EXTRACTION_CAPACITY_BUSY`). A fresh child has a seven-second wall timeout including
+spawn, CPU soft/hard limits of five/six seconds, and RSS checks every 50 ms using
+`/bin/ps`; observed RSS above 256 MiB terminates it. Polling is not a hard memory cap.
+Monitor failure is fail-closed. Cancellation/disconnect kills and reaps the child.
+Decoded streams are limited to 1 MiB each, combined content/array output to 2 MiB,
+and required text/font/form streams to an explicit 4 MiB aggregate. Recovery input
+is 256 KiB; LZW/run-length/JBIG2/image buffers are 1 MiB; JBIG2 external decoding is
+disabled. Page-tree entries/depth are 100/10, XForm invocations 50, operation count
+20000 and traversal depth 20. Extraction admits at most ten structural pages;
+only one-page recognized layouts are read. Text caps are 65536 characters, 500
+lines, 4096 characters per line and 5000 fragments; numeric tokens are 64 characters,
+source evidence 1024, child JSON output 128 KiB before parsing. Limits are technical
+safety bounds, not procurement rules. The pinned pypdf positioned adapter remains
+infrastructure only; the existing async PDF-byte extractor port stays unchanged.
+
+### Price Deviation domain
+
+`app.modules.price_deviation.domain.calculation.evaluate_components` accepts
+immutable `MatchedComponent` pairs with stable item identities, material/service
+category, document source locators, Decimal unit prices and explicit evaluator
+confirmation. It returns an immutable input/policy/result snapshot and separate
+category counts. Unresolved components never count as not timpang.
+
+For example, confirmed OE `Decimal("100")` and bid `Decimal("110")` are not
+timpang; bid `Decimal("110.01")` is timpang. Classification compares exact
+`10 * bid > 11 * OE`, independently of the 50-digit rounded reporting ratio and
+percentage against OE. Caller Decimal context does not affect either operation.
+The provisional `pd-demo-v1` policy excludes zero OE and blocks negative prices;
+confirmed zero bid with positive OE is valid. Numeric capacity failures are
+structured exclusions, with no financial values embedded in issues.
+
+This domain does not parse documents, match items, convert units, set quantity
+tolerances, rank vendors, or decide vendor-wide classification. Missing identities,
+identity mismatches and reused pairs/components reject the evaluation. All other
+invalid/unconfirmed components are excluded for review. Ratios remain Decimal
+values; future API boundaries should use safe scientific string representation
+rather than expanding arbitrary exponents into fixed-format strings.
+
+### Deterministic XLSX candidate parser (Package 8A)
+
+`DeterministicWorkbookParser.parse(document_id, xlsx_bytes)` returns frozen,
+provider-independent `WorkbookCandidates`. The caller supplies document identity;
+procurement/vendor ownership is not inferred from workbook titles or cells.
+The parser performs the same bounded structural validation as uploads, including
+required officeDocument/worksheet relationship types. External relationship
+metadata stays inert; no links are fetched and no formulas are recalculated.
+
+Every stored cell retains document ID, sheet ID/name, coordinate, XML type,
+raw `<v>` lexeme, text and formula where present. Numeric XML values become
+`Decimal` directly from that lexeme. Formula caches are always `UNVERIFIED`;
+only finite numeric caches have a numeric candidate. Missing/empty caches,
+text, errors, booleans and nonfinite values have distinct statuses. Formula
+text caches can supply unverified description/unit evidence but never numeric
+prices. Text prices accept plain integers or explicit `Rp` Indonesian grouping;
+other punctuation is ambiguous. Blank prices remain missing, distinct from zero.
+
+Supported layouts use semantic code/description/quantity/unit headers and
+multi-level unit-price/material/service headers. A merged two-column `VOLUME`
+header represents quantity plus unit in the supported BOQ layout. Parent price
+sets produce separate groups; totals and comparison output columns are not
+unit prices. Column letters, filenames, sheet names and item counts are not
+layout selectors. Merged inheritance is confined to headers; merged body cells
+are not populated. Nested description/code positions within the header's
+span retain their own cells. Section evidence, titles, subtotals, support and
+unclear rows remain distinct. Amount-only recap sheets are marked `RECAP`;
+unknown/conflicting layouts produce `UNSUPPORTED_LAYOUT`, not invented values.
+Each item can produce both material/service candidates, including missing prices.
+Source item/component IDs describe provenance and are not cross-document keys.
+All candidate review statuses are fixed `UNCONFIRMED`; this package adds no
+review workflow, confirmation, HTTP endpoints or calculation handoff.
+
+Injectable `ParserLimits` impose explicit demo capacity: 4,096 ZIP entries,
+50 MiB expanded, 10 MiB/entry, 32 sheets, 100,000 rows, 256 columns, 500,000
+cells, XML depth 128 and 1,000,000 nodes/part; 16 MiB aggregate extracted text,
+16 KiB/text value, 100,000 shared strings with 8 MiB shared text; 10,000 merged
+intervals/document without grid expansion; header search in the first 64 rows,
+header depth 8, and 1,000,000 cumulative merged containment/span comparisons;
+32 price groups, 20,000 item components and 16 MiB aggregate materialized
+text evidence. Repeated shared strings, metadata and section/header evidence
+are charged on every materialization, conservatively including retained cells
+and their sheet snapshots. Checks precede append/join/group construction.
+Capacity failures raise `TECHNICAL_CAPACITY_EXCEEDED` and return no partial
+workbook. Headers outside the search window are unsupported layout, not silently
+claimed as supported. These are demo technical capacities, not procurement rules.
+
+The shareable suite uses independent ZIP/XML fixtures. Original registered
+workbooks are verified only by a local harness outside Git, including every
+raw cell lexeme, cache status, source coordinate and retained price group.
+The observed row counts in that verification are evidence for those sources,
+not runtime parsing rules. Local reference verification is candidate extraction;
+it does not constitute evaluator confirmation or financial evaluation.
+
+`PARSER_VERSION = "pd-xlsx-xml-v1"` identifies this local parser's semantic
+layout rules and source-reading behavior for later source-run provenance.
+It is a technical version, separate from domain calculation policy.
+
+### Explicit-group structural matching (Package 8A)
+
+`ConservativeComponentMatcher.suggest(oe, bid, *, oe_group_id, bid_group_id)`
+requires both group IDs even for single-group sources. Foreign/missing selections
+fail. Unselected groups remain in the immutable sources and their IDs are retained
+in `MatchingCandidates`. Category-separated code and description indexes generate
+potential IDs; exact description, optional code, unit and section consistency can
+narrow suggestions. IDs and row numbers never serve as cross-document match keys.
+No synonyms, quantity tolerance, unit conversion or score winner is inferred.
+
+Suggestions contain candidate ID tuples and `MATCHED` (one consistent suggestion),
+`AMBIGUOUS` or `UNMATCHED`, with fixed `UNCONFIRMED` review status. Reused bid
+candidates across multiple OE components remain ambiguous. Quantity differences
+and unresolved quantities remain notices even on a unique structural suggestion;
+unit/code/description/section conflicts remain visible and require review.
+Bid-only components remain explicit unmatched suggestions. Missing prices do not
+turn a structural suggestion into financial input.
+
+Injectable `MatchingLimits` allow at most 1,000,000 pair comparisons and 100,000
+stored candidate references per invocation, including indexes and intermediate
+candidate sets; 20,000 source components and 32 groups per input are also checked.
+Index candidates are traversed incrementally, with capacity checked before each
+comparison/reference insertion. Capacity errors raise `TECHNICAL_CAPACITY_EXCEEDED`
+without partial suggestions, truncation or replacement with `UNMATCHED`. This
+package intentionally provides no automatic confirmation or domain-input mapper.
+
+## Price Deviation review API (Package 8B)
+
+The parser and matching suggestions remain unconfirmed candidates. The API now
+provides an explicit reviewed workflow using temporary per-application state.
+Create procurement/vendor identities through the existing HEA resource routes,
+then upload an `OE` XLSX without a vendor and a `VENDOR_BID` XLSX with its vendor.
+Both sources must belong to the selected procurement; the bid must belong to the
+session's vendor. Source roles and ownership are resolved from stored metadata.
+
+The prefix is `/price-deviation/procurements/{p}/sessions`:
+
+| Method and suffix | Command / behavior |
+| --- | --- |
+| `POST` | `vendor_id`, `oe_document_id`, `bid_document_id`; parse both sources and create revision 1 with no group selected |
+| `GET /{s}` | Session record, source availability, selected unpaired component IDs/counts and price validation issues |
+| `PUT /{s}/selection` | `expected_revision` and exact OE/bid document/group IDs; selection is required even for a single group |
+| `PUT /{s}/review` | `expected_revision`, complete `pairs` array; omitted active pairs are removed |
+| `POST /{s}/confirm` | `expected_revision`, exact active `selection`, `pair_ids`, `verified_issue_ids` |
+| `POST /{s}/evaluations` | `expected_revision`; save an immutable result snapshot |
+| `GET /{s}/evaluations/{e}` | Retrieve the saved snapshot |
+
+Create/evaluate return 201; review, selection, confirmation and reads return 200.
+Session responses wrap state in `record`; use its returned revisions and IDs.
+[Synthetic command examples](examples/price_deviation_requests.json) show the
+wire shapes. Replace every placeholder with IDs returned by this application.
+Examples are independent synthetic numbers, not internal reference data.
+
+Each reviewed pair supplies `oe_component_id`, `bid_component_id`, `category`
+(`MATERIAL` or `SERVICE`) and `values` containing `oe_unit_price` and
+`bid_unit_price` as finite decimal strings or null. For new pairs omit `pair_id`;
+for retained pairs include their returned active ID. Historical, foreign or
+invented pair IDs are rejected. Components must belong to the active groups and
+category, and an endpoint cannot be reused. Null prices remain reviewable but
+cannot be confirmed. Confirmation uses the public pure value validator, without
+fabricating a confirmed domain object. Zero OE and negative prices retain the
+existing provisional domain treatment; valid zero bid is distinct from missing.
+
+Revisions use compare-and-swap. Exact no-ops retain revision/history, including
+idempotent reconfirmation. Changing decimal representation (`110` to `110.0`),
+values or pair identity increments that pair's revision and invalidates its
+confirmation. Other unchanged pairs retain confirmation. Source/group selection
+changes increment session and selection revisions, clear active pairs and
+invalidate all active confirmations. Removed/re-added pairs receive new IDs.
+Previous sources, raw candidates, reviewed strings, corrections, notices,
+acknowledgements and results remain in immutable history. Session/run/pair/notice/
+evaluation UUIDs are application generated; there is no authenticated evaluator
+identity in this local demo.
+
+Pair notices identify source cells and require explicit acknowledgements for
+quantity/unit mismatches, ambiguous suggestions and unverified formula caches
+used in identity, context or prices. This approves comparability; it performs no
+unit conversion and establishes no cache freshness. Structure/unclear-row source
+notices bind their exact originating run and locations. Source acknowledgement
+resolves the review requirement while retaining the diagnostic. Historical or
+duplicate notice IDs cannot acknowledge a new revision.
+
+Evaluation maps only confirmed active pairs into the unchanged `pd-demo-v1`
+Decimal calculation. Pair exclusions, unpaired OE endpoints and unpaired bid
+endpoints are recorded separately. Category `component_unresolved_count` is the
+sum of those three counts; paired endpoints are not counted again as unpaired.
+`pending_source_review_count` counts mandatory noncomponent source notices
+separately. The application status is `COMPLETE` when at least one component was
+calculated with no unresolved component or pending source review; `PARTIAL` when
+some were calculated with remaining work; otherwise `NO_VALID_COMPONENTS`.
+The pure domain result remains separately available in `result`. Unselected
+groups stay traceable but do not contribute to these counts or calculations.
+There is no vendor-wide deviation classification or HEA ranking in this module.
+
+Every response Decimal, including raw XML evidence and quantities, is explicitly
+encoded recursively as a JSON string. Financial strings are never encoded as
+JSON floats. Source bytes/hash/role/ownership are rechecked immediately before
+publishing new runs; parsing occurs outside session locks. Verified stored runs
+remain usable for review/calculation after source cleanup, with `CLEANED`
+availability shown. A new parse/replacement requires available source bytes.
+Cleanup and subsequent corrections never alter saved results.
+
+Each command publishes one frozen session record. If writing or compensation
+fails, the exact previous valid session remains readable through a recovery
+overlay; writes return 503 until targeted internal repair restores that record.
+A failed newly created session remains absent. This is single-process temporary
+storage, not database durability or a production audit service.
+
+### Bounded commands and repeatable synthetic verification
+
+The explicitly identified HEA and PD JSON command routes use the reusable ingress
+guard. It
+counts actual streamed bytes before JSON decoding: at most 8 MiB, lexical depth
+32, and 250,000 structural/primitive/string tokens, with escaped strings handled
+as strings. A JSON numeric literal has at most 4,300 characters including signs,
+decimal points and exponents; a lower active Python integer-decoder capacity is
+also respected. The framework performs full JSON syntax decoding once after
+these checks. Upload and empty extraction routes retain their existing ingress.
+
+Before decimal conversion, financial strings are bounded to 1,024 characters;
+IDs to 128 characters; pair and pair-ID arrays to 20,000; acknowledgement arrays
+to 100,000. Oversize arrays fail before item validation/tuple materialization.
+Budgets are technical demo constraints, not business price limits, and never
+truncate candidates or requests. Errors use the shared safe envelope: 404 for
+missing/foreign resources, 409 for stale revisions or source/group/confirmation
+conflicts, 413 for oversized bodies, 422 for invalid schema/values/mapping/
+acknowledgements or lexical budgets, and 503 for parser/repository capacity or
+publication failures. No raw document values, internal paths or exception text
+are reflected in these errors or added to application logs. CORS is unchanged.
+
+```sh
+.venv/bin/python -m pytest -q tests/test_pd_api.py tests/test_pd_workflow.py tests/test_json_ingress.py tests/test_pd_state.py
+```
+
+These tests upload independently constructed XLSX bytes, invoke the real parser,
+explicitly choose groups, review/correct values, perform **SIMULATED** evaluator
+confirmation and verify immutable financial results. They also exercise exact
+110% classification, exclusions, provenance, CAS, recovery and ingress controls.
+They contact no provider and require no internal documents. Test confirmation
+does not constitute evaluator approval. Original-source/reference verification
+remains outside Git; frontend acceptance is separate. Novita compatibility, enterprise authentication, persistence,
+negotiation processing and Excel export remain unimplemented/unverified here.
+
+
+### Run the synthetic backend demo
+
+```sh
+.venv/bin/python scripts/backend_demo.py --output /tmp/prism-synthetic-demo.json
+```
+
+The CLI creates independent fictional PDF/XLSX documents in temporary storage,
+uses `create_app` and its actual local parsers, and drives upload, extraction,
+review, correction, explicit **SIMULATED** confirmation, calculation and saved
+result retrieval through HTTP. It requires no provider or internal source files.
+It verifies HEA vendor association/rank, manual preferences, stale revisions and
+immutable results; PD checks explicit groups, reordered rows, ambiguous candidates,
+separate material/service prices, 110% boundaries, zero/missing values, unresolved
+components and reuse of one OE for two vendors. Simulation is not evaluator approval.
+
+Run the server as one process without reload for a review session. Restarting
+loses the in-memory procurement, review, confirmation and evaluation state.
+Before demonstrating another source, verify its upload hash, parser provenance,
+selected document/group, every reviewed correction and required notice, then
+confirm explicitly and inspect exclusions alongside the saved result. Formula
+caches remain unverified for freshness.
+
+Unexpected failures return a static 500 error envelope before response start.
+After a response starts, an unexpected failure aborts the transport with a fresh
+constant exception; no second response is sent. Expected errors retain their
+existing handlers and CORS headers. A response failure after successful publication
+does not undo committed state. This is a backend demo boundary, not production
+authentication, durable storage or a production security certification.
+
+HEA command names are bounded to 256 characters, financial strings to 1,024,
+document arrays to 20,000 and acknowledgements to 100,000 before nested conversion.
+Shared extraction and financial domain contracts retain their existing limits.
+Strict UTF-8 validation precedes JSON decoding; raw uploads and empty extraction
+commands retain their separate handling.
+
+## Experimental Form A5 vendor intake
+
+`POST /form-a5/extractions` accepts one PDF as a raw `application/pdf` body with
+an `X-Document-Filename` header containing its percent-encoded UTF-8 filename.
+The response contains the SHA-256 of the original bytes, a nullable vendor name,
+quoted evidence, five nullable aggregate decimal strings and review warnings.
+TKDN values are ratios between zero and one. Missing values remain missing.
+This stateless endpoint neither creates a vendor nor approves financial values.
+The frontend orchestrates multi-file intake and evaluator identity review.
+
+A replaceable `A5Intelligence` interface separates the application contract from
+the experimental Gemini HTTP adapter. Set `GEMINI_API_KEY` and
+`DOCUMENT_AI_MODEL` in the ignored backend `.env` to enable that adapter. Both are
+blank in `.env.example`; without them the endpoint returns
+`PROVIDER_NOT_CONFIGURED` without making a provider request. Credentials must
+never be placed in frontend variables. There is no automatic retry of billable
+requests. Provider failures return sanitized errors.
+
+PDF ingress uses the existing structural validator and the configured streamed
+upload-byte limit. This is not a complete hostile-PDF sandbox. External provider
+use with original internal documents requires authorization. Tests inject a fake
+provider or mocked HTTP transport; they do not verify live extraction accuracy.
