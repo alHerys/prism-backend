@@ -1,49 +1,96 @@
 # PRISM Backend
 
-Local HEA and Price Deviation demo API using Python 3.14 and FastAPI.
+PRISM API: one modular FastAPI application on Python 3.14 with PostgreSQL. The
+same Docker image runs on a Mac (Docker Compose) and on hosting.
 
-## Setup
+## Configure
 
-Run these commands from the backend repository. Use a Python 3.14 interpreter;
-on the initial development machine its path is `/opt/homebrew/bin/python3.14`.
+Every setting comes from environment variables prefixed with `PRISM_` (provider
+keys keep their own names). A local `.env` file in the working directory is read
+too; environment variables take precedence. Copy the example and fill in a local
+PostgreSQL password; `.env` is never committed and the repository holds no
+secrets.
+
+```sh
+cp .env.example .env
+```
+
+| Setting | Purpose |
+| --- | --- |
+| `PRISM_DATABASE_URL` | `postgresql+psycopg://user:password@host:port/db` |
+| `PRISM_STORAGE_BACKEND` | `local` folder (`PRISM_UPLOAD_ROOT`) or `s3` bucket (`PRISM_S3_BUCKET`, `PRISM_S3_PREFIX`, `PRISM_S3_ENDPOINT_URL`, `PRISM_S3_REGION`; credentials from the standard `AWS_*` variables) |
+| `PRISM_CORS_ORIGINS` | Explicit JSON array; wildcards are rejected |
+| `PRISM_SESSION_COOKIE_*`, `PRISM_SESSION_TTL_HOURS` | Session cookie name, `Secure` flag (on by default), SameSite, lifetime (8 hours) |
+| `PRISM_LOG_LEVEL` | Application log level |
+| `PRISM_TEST_DATABASE_URL` | Test database; its name must end in `_test` |
+
+## Run with Docker
+
+```sh
+docker compose up --build
+```
+
+Compose starts PostgreSQL and the API. The API container applies database
+migrations (`alembic upgrade head`) before it starts serving on
+`http://127.0.0.1:8000`. PostgreSQL is published on `127.0.0.1:5433` for local
+runs and tests. Database files and uploads live in named Docker volumes;
+`docker compose down -v` deletes them.
+
+Behind a proxy, set uvicorn's `FORWARDED_ALLOW_IPS` to the proxy address so
+`X-Forwarded-*` headers are trusted.
+
+## Run on the Mac without Docker for the API
 
 ```sh
 python3.14 -m venv .venv
 .venv/bin/python -m pip install -r requirements-dev.txt
-```
-
-The dependency pins were validated on CPython 3.14 on macOS arm64. Other
-platforms have not been verified. For runtime dependencies only, install
-`requirements.txt` instead.
-
-## Run
-
-```sh
+docker compose up -d db
+.venv/bin/alembic upgrade head
 .venv/bin/python -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
-`GET /health` returns `200` with `{"status":"ok"}`. This is an application
-liveness check. It does not report readiness of future providers or storage.
-OpenAPI documentation is available at `/docs`.
+The dependency pins were validated on CPython 3.14 on macOS arm64 and on the
+`python:3.14-slim` image.
 
-Configuration uses environment variables prefixed with `PRISM_`. An optional
-local `.env` file is read from the working directory; environment variables
-take precedence. See `.env.example` for non-secret defaults. CORS origins are
-an explicit JSON array, defaulting to `["http://localhost:5173"]`; wildcard
-origins are rejected. Cross-origin requests permit GET, POST and PUT with
-Content-Type and X-Document-Filename, without credentials.
+## API surface
+
+Every route is under `/api`. `GET /api/health` returns `200` with
+`{"status":"ok","database":"ok"}` when PostgreSQL answers and `503` with
+`{"status":"unavailable","database":"unavailable"}` otherwise. OpenAPI is at
+`/api/openapi.json` and its documentation at `/api/docs`. Cross-origin requests
+permit GET, POST and PUT with Content-Type and X-Document-Filename, without
+credentials.
+
+## Database
+
+`app.core.database` owns the engine. Modules declare tables on its `Base`,
+register their table module in `app.core.models`, and receive one transaction per
+request through `SessionDep`: it commits before the response is sent and rolls
+back when the handler raises. Sessions run in UTC. Bound SQL parameters are
+hidden from database errors, and exception text is never logged or returned.
+
+Every schema change is an Alembic migration in `migrations/versions/`:
+
+```sh
+.venv/bin/alembic revision --autogenerate --rev-id 0002 -m "describe change"
+.venv/bin/alembic upgrade head
+```
 
 ## Verify
 
 ```sh
+docker compose up -d db
 .venv/bin/python -m pytest
 .venv/bin/python -m pip check
 .venv/bin/python -m ruff check .
 .venv/bin/python -m ruff format --check .
 ```
 
-Tests run without external providers, databases, or internal documents.
-Local environments, secrets, runtime files, and caches are excluded from Git.
+Tests use a separate PostgreSQL database (`PRISM_TEST_DATABASE_URL`). The suite
+creates it when missing, rebuilds it from the migrations once per run, and empties
+every table around each database test. Tests use synthetic data only and call no
+external provider. Local environments, secrets, runtime files, and caches are
+excluded from Git.
 
 ## HEA domain
 
@@ -115,15 +162,15 @@ Fake extraction exists only in tests.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| POST | `/hea/procurements` | Create from `name` |
-| POST | `/hea/procurements/{p}/vendors` | Create vendor from `name` |
-| GET | `/hea/procurements/{p}` | Procurement overview |
-| GET / PUT | `/hea/procurements/{p}/documents/{d}/review` | Read / save full review |
-| POST | `/hea/procurements/{p}/documents/{d}/confirm` | Confirm document revision |
-| PUT | `/hea/procurements/{p}/preferences` | Save both preferences |
-| POST | `/hea/procurements/{p}/preferences/confirm` | Confirm preferences |
-| POST | `/hea/procurements/{p}/evaluations` | Select documents and calculate |
-| GET | `/hea/procurements/{p}/evaluations/{e}` | Read immutable evaluation |
+| POST | `/api/hea/procurements` | Create from `name` |
+| POST | `/api/hea/procurements/{p}/vendors` | Create vendor from `name` |
+| GET | `/api/hea/procurements/{p}` | Procurement overview |
+| GET / PUT | `/api/hea/procurements/{p}/documents/{d}/review` | Read / save full review |
+| POST | `/api/hea/procurements/{p}/documents/{d}/confirm` | Confirm document revision |
+| PUT | `/api/hea/procurements/{p}/preferences` | Save both preferences |
+| POST | `/api/hea/procurements/{p}/preferences/confirm` | Confirm preferences |
+| POST | `/api/hea/procurements/{p}/evaluations` | Select documents and calculate |
+| GET | `/api/hea/procurements/{p}/evaluations/{e}` | Read immutable evaluation |
 
 IDs are application-generated UUIDs. Review responses wrap
 `{"record": ..., "validation_issues": [...]}`. The record contains original
@@ -162,7 +209,7 @@ input and Pydantic context. Document/financial payloads are not logged.
 
 ### Try and verify
 
-Start with the Run command above and open `/docs`. Creating a procurement/vendor
+Start the API (see Run above) and open `/api/docs`. Creating a procurement/vendor
 and saving/confirming preferences is available. Upload a source and invoke its
 local extraction route before reviewing the candidate. There is no runtime fake
 or public candidate injection endpoint. [`examples/hea_review_requests.json`](examples/hea_review_requests.json)
@@ -195,9 +242,9 @@ only. Novita/provider compatibility remains unverified.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| POST | `/documents/procurements/{p}` | Upload raw binary source |
-| GET | `/documents/procurements/{p}` | List source metadata |
-| GET | `/documents/procurements/{p}/{d}` | Read source metadata |
+| POST | `/api/documents/procurements/{p}` | Upload raw binary source |
+| GET | `/api/documents/procurements/{p}` | List source metadata |
+| GET | `/api/documents/procurements/{p}/{d}` | Read source metadata |
 
 POST requires query `role` and, for vendor documents, `vendor_id`. `FORM_A5`
 requires PDF plus vendor; `OE` requires XLSX without vendor; `VENDOR_BID` requires
@@ -214,7 +261,7 @@ With an independently created PDF and procurement/vendor UUIDs from the HEA API:
 
 ```sh
 curl --request POST \
-  'http://127.0.0.1:8000/documents/procurements/PROCUREMENT_UUID?role=FORM_A5&vendor_id=VENDOR_UUID' \
+  'http://127.0.0.1:8000/api/documents/procurements/PROCUREMENT_UUID?role=FORM_A5&vendor_id=VENDOR_UUID' \
   --header 'Content-Type: application/pdf' \
   --header 'X-Document-Filename: Fictional%20Form%20A5.pdf' \
   --data-binary @/absolute/path/to/fictional-form-a5.pdf
@@ -295,7 +342,7 @@ After uploading a `FORM_A5` PDF, call the generated UUID with an empty body:
 
 ```sh
 curl --request POST \
-  'http://127.0.0.1:8000/hea/procurements/PROCUREMENT_UUID/documents/DOCUMENT_UUID/extract'
+  'http://127.0.0.1:8000/api/hea/procurements/PROCUREMENT_UUID/documents/DOCUMENT_UUID/extract'
 ```
 
 This returns a review candidate (201), never evaluator confirmation. Financial
@@ -456,7 +503,7 @@ then upload an `OE` XLSX without a vendor and a `VENDOR_BID` XLSX with its vendo
 Both sources must belong to the selected procurement; the bid must belong to the
 session's vendor. Source roles and ownership are resolved from stored metadata.
 
-The prefix is `/price-deviation/procurements/{p}/sessions`:
+The prefix is `/api/price-deviation/procurements/{p}/sessions`:
 
 | Method and suffix | Command / behavior |
 | --- | --- |
@@ -580,8 +627,9 @@ immutable results; PD checks explicit groups, reordered rows, ambiguous candidat
 separate material/service prices, 110% boundaries, zero/missing values, unresolved
 components and reuse of one OE for two vendors. Simulation is not evaluator approval.
 
-Run the server as one process without reload for a review session. Restarting
-loses the in-memory procurement, review, confirmation and evaluation state.
+Run the server as one process without reload for a review session. HEA, document
+and Price Deviation state is still held in memory and is lost on restart; later
+work moves it into PostgreSQL.
 Before demonstrating another source, verify its upload hash, parser provenance,
 selected document/group, every reviewed correction and required notice, then
 confirm explicitly and inspect exclusions alongside the saved result. Formula
@@ -602,7 +650,7 @@ commands retain their separate handling.
 
 ## Experimental Form A5 vendor intake
 
-`POST /form-a5/extractions` accepts one PDF as a raw `application/pdf` body with
+`POST /api/form-a5/extractions` accepts one PDF as a raw `application/pdf` body with
 an `X-Document-Filename` header containing its percent-encoded UTF-8 filename.
 The response contains the SHA-256 of the original bytes, a nullable vendor name,
 quoted evidence, five nullable aggregate decimal strings and review warnings.

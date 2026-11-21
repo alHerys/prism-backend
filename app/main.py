@@ -1,11 +1,13 @@
+import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.core.config import Settings
+from app.core.database import Database
 from app.core.document_owners import HEAOwnerDirectory
 from app.core.errors import ErrorResponse
 from app.core.hea_extraction import HEAExtractionService
@@ -38,9 +40,23 @@ from app.modules.price_deviation.infrastructure.xlsx_parser import (
     DeterministicWorkbookParser,
 )
 
+API_PREFIX = "/api"
+
 
 class HealthResponse(BaseModel):
     status: str
+    database: str
+
+
+def configure_logging(settings: Settings) -> None:
+    logger = logging.getLogger("app")
+    logger.setLevel(settings.log_level)
+    if not logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s [%(name)s] %(message)s"))
+        logger.addHandler(handler)
+    # SQL statements and bound parameters can carry bid amounts; keep them out.
+    logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
 
 
 def create_app(
@@ -50,8 +66,10 @@ def create_app(
     document_service: DocumentService | None = None,
     form_a5_extractor: DiagnosticFormA5Extractor | None = None,
     a5_intelligence: A5Intelligence | None = None,
+    database: Database | None = None,
 ) -> FastAPI:
     settings = settings if settings is not None else Settings()
+    configure_logging(settings)
 
     @asynccontextmanager
     async def lifespan(application):
@@ -59,12 +77,17 @@ def create_app(
             yield
         finally:
             application.state.document_service.close()
+            application.state.database.dispose()
 
     application = FastAPI(
         title=settings.app_name,
         lifespan=lifespan,
+        openapi_url=f"{API_PREFIX}/openapi.json",
+        docs_url=f"{API_PREFIX}/docs",
+        redoc_url=None,
         responses={500: {"model": ErrorResponse}},
     )
+    application.state.database = database or Database(settings)
     application.state.hea_service = (
         hea_service if hea_service is not None else HEAService(InMemoryHEARepository())
     )
@@ -139,11 +162,11 @@ def create_app(
             },
         )
 
-    application.include_router(a5_intake_router)
-    application.include_router(pd_router)
+    application.include_router(a5_intake_router, prefix=API_PREFIX)
+    application.include_router(pd_router, prefix=API_PREFIX)
     application.add_middleware(BoundedJSONCommands)
-    application.include_router(hea_router)
-    application.include_router(documents_router)
+    application.include_router(hea_router, prefix=API_PREFIX)
+    application.include_router(documents_router, prefix=API_PREFIX)
     application.add_middleware(UnexpectedErrorBoundary)
     application.add_middleware(
         CORSMiddleware,
@@ -153,8 +176,16 @@ def create_app(
         allow_headers=["Content-Type", "X-Document-Filename"],
     )
 
-    @application.get("/health", response_model=HealthResponse, tags=["health"])
-    def health() -> HealthResponse:
-        return HealthResponse(status="ok")
+    @application.get(
+        f"{API_PREFIX}/health",
+        response_model=HealthResponse,
+        responses={503: {"model": HealthResponse}},
+        tags=["health"],
+    )
+    def health(response: Response) -> HealthResponse:
+        if application.state.database.is_available():
+            return HealthResponse(status="ok", database="ok")
+        response.status_code = 503
+        return HealthResponse(status="unavailable", database="unavailable")
 
     return application

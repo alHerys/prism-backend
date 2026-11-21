@@ -30,14 +30,14 @@ def flow(tmp_path):
     )
     with TestClient(app) as client:
         p = client.post(
-            "/hea/procurements", json={"name": "Fictional procurement"}
+            "/api/hea/procurements", json={"name": "Fictional procurement"}
         ).json()["procurement_id"]
         v = client.post(
-            f"/hea/procurements/{p}/vendors", json={"name": "Fictional vendor"}
+            f"/api/hea/procurements/{p}/vendors", json={"name": "Fictional vendor"}
         ).json()["vendor_id"]
         content = synthetic_pdf()
         metadata = client.post(
-            f"/documents/procurements/{p}",
+            f"/api/documents/procurements/{p}",
             params={"role": "FORM_A5", "vendor_id": v},
             headers={
                 "Content-Type": "application/pdf",
@@ -50,7 +50,7 @@ def flow(tmp_path):
 
 def test_uploaded_extract_review_has_immutable_provenance_no_confirmation(flow):
     client, app, p, d, content = flow
-    response = client.post(f"/hea/procurements/{p}/documents/{d}/extract")
+    response = client.post(f"/api/hea/procurements/{p}/documents/{d}/extract")
     assert response.status_code == 201
     record = response.json()["record"]
     run = record["extraction_run"]
@@ -66,10 +66,11 @@ def test_uploaded_extract_review_has_immutable_provenance_no_confirmation(flow):
     assert record["values"]["hpb"] == "1000"
     assert any(n["code"] == "VENDOR_NAME_REVIEW_REQUIRED" for n in record["notices"])
     assert (
-        client.post(f"/hea/procurements/{p}/documents/{d}/extract").status_code == 409
+        client.post(f"/api/hea/procurements/{p}/documents/{d}/extract").status_code
+        == 409
     )
     assert (
-        client.get(f"/hea/procurements/{p}/documents/{d}/review").json()["record"][
+        client.get(f"/api/hea/procurements/{p}/documents/{d}/review").json()["record"][
             "extraction_run"
         ]
         == run
@@ -87,7 +88,9 @@ def test_uploaded_extract_review_has_immutable_provenance_no_confirmation(flow):
 def test_nonempty_body_is_rejected_without_parser(flow, content, headers):
     client, app, p, d, _ = flow
     response = client.post(
-        f"/hea/procurements/{p}/documents/{d}/extract", content=content, headers=headers
+        f"/api/hea/procurements/{p}/documents/{d}/extract",
+        content=content,
+        headers=headers,
     )
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "EXTRACTION_BODY_MUST_BE_EMPTY"
@@ -98,7 +101,9 @@ def test_foreign_and_unstored_document_cannot_extract(flow):
     client, app, p, d, _ = flow
     for pp, dd in ((str(uuid4()), d), (p, str(uuid4()))):
         assert (
-            client.post(f"/hea/procurements/{pp}/documents/{dd}/extract").status_code
+            client.post(
+                f"/api/hea/procurements/{pp}/documents/{dd}/extract"
+            ).status_code
             == 404
         )
 
@@ -125,13 +130,13 @@ def test_publication_failure_is_atomic_or_quarantined_and_source_survives(
             "_rollback_review_publication",
             lambda d: (_ for _ in ()).throw(RuntimeError("Private compensation")),
         )
-    response = client.post(f"/hea/procurements/{p}/documents/{d}/extract")
+    response = client.post(f"/api/hea/procurements/{p}/documents/{d}/extract")
     assert response.status_code == 503 and "Private" not in response.text
     assert repo.get_review(d) is None
     assert repo.get_document(d) is not None
     assert app.state.document_service.read_content(p, d) == content
     assert (
-        client.get(f"/hea/procurements/{p}").json()["documents"][0][
+        client.get(f"/api/hea/procurements/{p}").json()["documents"][0][
             "candidate_available"
         ]
         is False
@@ -142,7 +147,7 @@ def test_publication_failure_is_atomic_or_quarantined_and_source_survives(
         assert d not in repo._reviews
         monkeypatch.setattr(repo, "put_review", original)
         assert (
-            client.post(f"/hea/procurements/{p}/documents/{d}/extract").status_code
+            client.post(f"/api/hea/procurements/{p}/documents/{d}/extract").status_code
             == 201
         )
 
@@ -163,7 +168,7 @@ def test_final_guard_rechecks_actual_source_after_parser(flow, change):
             return outcome
 
     app.state.hea_extraction_service.extractor = ChangingExtractor()
-    response = client.post(f"/hea/procurements/{p}/documents/{d}/extract")
+    response = client.post(f"/api/hea/procurements/{p}/documents/{d}/extract")
     assert response.status_code == 409
     assert app.state.hea_service.repository.get_review(d) is None
 
@@ -176,7 +181,7 @@ def test_parser_technical_limit_never_publishes_candidate_or_run(flow):
             raise DocumentError("EXTRACTION_LIMIT_EXCEEDED")
 
     app.state.hea_extraction_service.extractor = LimitedExtractor()
-    response = client.post(f"/hea/procurements/{p}/documents/{d}/extract")
+    response = client.post(f"/api/hea/procurements/{p}/documents/{d}/extract")
     assert response.status_code == 422
     assert app.state.hea_service.repository.get_review(d) is None
 
@@ -211,7 +216,7 @@ def test_hea_identity_mismatch_is_rejected_before_parse(flow):
     repo = app.state.hea_service.repository
     original = repo.get_document(d)
     repo.put_document(original.model_copy(update={"vendor_id": str(uuid4())}))
-    response = client.post(f"/hea/procurements/{p}/documents/{d}/extract")
+    response = client.post(f"/api/hea/procurements/{p}/documents/{d}/extract")
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "DOCUMENT_IDENTITY_MISMATCH"
     assert repo.get_review(d) is None
@@ -236,7 +241,7 @@ def test_unknown_diagnostic_cannot_enter_review(flow):
             )
 
     app.state.hea_extraction_service.extractor = UnknownExtractor()
-    response = client.post(f"/hea/procurements/{p}/documents/{d}/extract")
+    response = client.post(f"/api/hea/procurements/{p}/documents/{d}/extract")
     assert response.status_code == 503
     assert "PRIVATE_ARBITRARY" not in response.text
     assert app.state.hea_service.repository.get_review(d) is None
@@ -251,7 +256,7 @@ def test_unknown_layout_is_visible_missing_review_candidate(flow):
             return missing_outcome(d, "UNSUPPORTED_LAYOUT")
 
     app.state.hea_extraction_service.extractor = UnsupportedExtractor()
-    record = client.post(f"/hea/procurements/{p}/documents/{d}/extract").json()[
+    record = client.post(f"/api/hea/procurements/{p}/documents/{d}/extract").json()[
         "record"
     ]
     assert all(value is None for value in record["values"].values())
@@ -261,12 +266,12 @@ def test_unknown_layout_is_visible_missing_review_candidate(flow):
 
 def test_review_correction_preserves_extraction_run(flow):
     client, app, p, d, _ = flow
-    record = client.post(f"/hea/procurements/{p}/documents/{d}/extract").json()[
+    record = client.post(f"/api/hea/procurements/{p}/documents/{d}/extract").json()[
         "record"
     ]
     values = {**record["values"], "hpb": "1001"}
     response = client.put(
-        f"/hea/procurements/{p}/documents/{d}/review",
+        f"/api/hea/procurements/{p}/documents/{d}/review",
         json={"expected_revision": 1, "values": values},
     )
     assert response.status_code == 200
@@ -289,7 +294,7 @@ def test_adapter_failure_safe_and_no_state_publication(flow, failure):
             )
 
     app.state.hea_extraction_service.extractor = FaultedExtractor()
-    response = client.post(f"/hea/procurements/{p}/documents/{d}/extract")
+    response = client.post(f"/api/hea/procurements/{p}/documents/{d}/extract")
     assert response.status_code in (422, 503)
     assert "SECRET" not in response.text and "/private" not in response.text
     assert app.state.hea_service.repository.get_review(d) is None
@@ -307,7 +312,7 @@ def test_real_numeric_cap_through_upload_never_publishes(flow):
     )
     content = synthetic_pdf(fragments, font_size=0.5)
     upload = client.post(
-        f"/documents/procurements/{p}",
+        f"/api/documents/procurements/{p}",
         params={"role": "FORM_A5", "vendor_id": metadata.vendor_id},
         headers={
             "Content-Type": "application/pdf",
@@ -316,7 +321,7 @@ def test_real_numeric_cap_through_upload_never_publishes(flow):
         content=content,
     )
     dd = upload.json()["document_id"]
-    response = client.post(f"/hea/procurements/{p}/documents/{dd}/extract")
+    response = client.post(f"/api/hea/procurements/{p}/documents/{dd}/extract")
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "EXTRACTION_LIMIT_EXCEEDED"
     assert app.state.hea_service.repository.get_review(dd) is None
@@ -327,7 +332,7 @@ def test_wrong_role_is_422_without_hea_reference(flow):
 
     client, app, p, _, _ = flow
     upload = client.post(
-        f"/documents/procurements/{p}",
+        f"/api/documents/procurements/{p}",
         params={"role": "OE"},
         headers={
             "Content-Type": (
@@ -338,7 +343,7 @@ def test_wrong_role_is_422_without_hea_reference(flow):
         content=make_xlsx(),
     )
     d = upload.json()["document_id"]
-    response = client.post(f"/hea/procurements/{p}/documents/{d}/extract")
+    response = client.post(f"/api/hea/procurements/{p}/documents/{d}/extract")
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "DOCUMENT_ROLE_NOT_EXTRACTABLE"
     assert app.state.hea_service.repository.get_review(d) is None
@@ -356,7 +361,7 @@ def test_final_identity_cas_detects_change_during_parser(flow):
             return outcome
 
     app.state.hea_extraction_service.extractor = IdentityChangingExtractor()
-    response = client.post(f"/hea/procurements/{p}/documents/{d}/extract")
+    response = client.post(f"/api/hea/procurements/{p}/documents/{d}/extract")
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "DOCUMENT_IDENTITY_MISMATCH"
     assert repo.get_review(d) is None

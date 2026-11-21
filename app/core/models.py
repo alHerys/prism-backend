@@ -1,0 +1,14 @@
+"""Registry of modules that declare database tables on `app.core.database.Base`.
+
+Alembic and the test suite import these so `Base.metadata` knows every table.
+Add a module's `infrastructure.tables` here when it gains its first table.
+"""
+
+import importlib
+
+TABLE_MODULES: tuple[str, ...] = ()
+
+
+def import_table_modules() -> None:
+    for name in TABLE_MODULES:
+        importlib.import_module(name)

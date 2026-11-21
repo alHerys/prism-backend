@@ -40,7 +40,7 @@
   },
   "extract_uploaded_form_a5": {
     "method": "POST",
-    "path": "/hea/procurements/PROCUREMENT_UUID/documents/UPLOADED_FORM_A5_UUID/extract",
+    "path": "/api/hea/procurements/PROCUREMENT_UUID/documents/UPLOADED_FORM_A5_UUID/extract",
     "body": null,
     "requires": "Empty HTTP body; application-owned uploaded FORM_A5 UUID; result remains REVIEW_REQUIRED"
   }

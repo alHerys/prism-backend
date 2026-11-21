@@ -1,7 +1,7 @@
 {
   "form_a5": {
     "method": "POST",
-    "path": "/documents/procurements/11111111-1111-4111-8111-111111111111",
+    "path": "/api/documents/procurements/11111111-1111-4111-8111-111111111111",
     "query": {
       "role": "FORM_A5",
       "vendor_id": "22222222-2222-4222-8222-222222222222"
@@ -14,7 +14,7 @@
   },
   "oe": {
     "method": "POST",
-    "path": "/documents/procurements/11111111-1111-4111-8111-111111111111",
+    "path": "/api/documents/procurements/11111111-1111-4111-8111-111111111111",
     "query": {"role": "OE"},
     "headers": {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -24,7 +24,7 @@
   },
   "vendor_bid": {
     "method": "POST",
-    "path": "/documents/procurements/11111111-1111-4111-8111-111111111111",
+    "path": "/api/documents/procurements/11111111-1111-4111-8111-111111111111",
     "query": {
       "role": "VENDOR_BID",
       "vendor_id": "22222222-2222-4222-8222-222222222222"

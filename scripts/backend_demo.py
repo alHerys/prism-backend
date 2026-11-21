@@ -40,7 +40,7 @@ def upload(client, procurement, vendor, role, content):
     metadata = request(
         client,
         "post",
-        f"/documents/procurements/{procurement}",
+        f"/api/documents/procurements/{procurement}",
         201,
         params=parameters,
         headers={
@@ -60,7 +60,7 @@ def demo_hea(client, p, vendors):
     for index, (vendor, name) in enumerate(vendors):
         content = form_a5(name, goods=1200 if index == 0 else 2400)
         source = upload(client, p, vendor, "FORM_A5", content)
-        url = f"/hea/procurements/{p}/documents/{source['document_id']}"
+        url = f"/api/hea/procurements/{p}/documents/{source['document_id']}"
         review = request(client, "post", url + "/extract", 201)["record"]
         assert review["values"]["hpb"] == ("1200" if index == 0 else "2400")
         assert Decimal(review["values"]["tkdn_barang"]) == Decimal("0.8")
@@ -93,7 +93,7 @@ def demo_hea(client, p, vendors):
         )
         reviews.append((url, review))
         originals.append((source, content))
-    evaluation = f"/hea/procurements/{p}/evaluations"
+    evaluation = f"/api/hea/procurements/{p}/evaluations"
     command = {"expected_preferences_revision": 0, "documents": documents}
     assert (
         request(client, "post", evaluation, 409, json=command)["error"]["code"]
@@ -103,7 +103,7 @@ def demo_hea(client, p, vendors):
     saved = request(
         client,
         "put",
-        f"/hea/procurements/{p}/preferences",
+        f"/api/hea/procurements/{p}/preferences",
         json={"expected_revision": 0, "values": preferences},
     )
     command["expected_preferences_revision"] = saved["revision"]
@@ -114,7 +114,7 @@ def demo_hea(client, p, vendors):
     request(
         client,
         "post",
-        f"/hea/procurements/{p}/preferences/confirm",
+        f"/api/hea/procurements/{p}/preferences/confirm",
         json={"expected_revision": saved["revision"]},
     )
     unconfirmed = request(client, "post", evaluation, 201, json=command)
@@ -193,7 +193,7 @@ def demo_pd(client, p, vendors):
         *oe_items[3:],
     ]
     oe = upload(client, p, None, "OE", workbook(oe_items))
-    prefix = f"/price-deviation/procurements/{p}/sessions"
+    prefix = f"/api/price-deviation/procurements/{p}/sessions"
     outputs = []
     for vendor, _ in vendors:
         bid = upload(client, p, vendor, "VENDOR_BID", workbook(bid_items))
@@ -333,7 +333,7 @@ def run_demo():
             p = request(
                 client,
                 "post",
-                "/hea/procurements",
+                "/api/hea/procurements",
                 201,
                 json={"name": "Independent synthetic backend demo"},
             )["procurement_id"]
@@ -342,7 +342,7 @@ def run_demo():
                     request(
                         client,
                         "post",
-                        f"/hea/procurements/{p}/vendors",
+                        f"/api/hea/procurements/{p}/vendors",
                         201,
                         json={"name": name},
                     )["vendor_id"],

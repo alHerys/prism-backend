@@ -56,8 +56,8 @@ def test_unexpected_prestart_safe_500_cors_log_and_openapi(tmp_path, caplog):
         assert "UNEXPECTED_HTTP_FAILURE" in caplog.text
         assert all(record.exc_info is None for record in caplog.records)
         assert client.get("/synthetic-known-error").status_code == 409
-        schema = client.get("/openapi.json").json()
-        assert schema["paths"]["/hea/procurements"]["post"]["responses"]["500"][
+        schema = client.get("/api/openapi.json").json()
+        assert schema["paths"]["/api/hea/procurements"]["post"]["responses"]["500"][
             "content"
         ]["application/json"]["schema"]["$ref"].endswith("/ErrorResponse")
 

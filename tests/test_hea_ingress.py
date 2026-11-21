@@ -74,13 +74,13 @@ def test_command_arrays_reject_before_examining_items(model, field, size, base):
 @pytest.mark.parametrize(
     "method,path",
     [
-        ("POST", "/hea/procurements"),
-        ("POST", "/hea/procurements/p/vendors"),
-        ("PUT", "/hea/procurements/p/documents/d/review"),
-        ("POST", "/hea/procurements/p/documents/d/confirm"),
-        ("PUT", "/hea/procurements/p/preferences"),
-        ("POST", "/hea/procurements/p/preferences/confirm"),
-        ("POST", "/hea/procurements/p/evaluations"),
+        ("POST", "/api/hea/procurements"),
+        ("POST", "/api/hea/procurements/p/vendors"),
+        ("PUT", "/api/hea/procurements/p/documents/d/review"),
+        ("POST", "/api/hea/procurements/p/documents/d/confirm"),
+        ("PUT", "/api/hea/procurements/p/preferences"),
+        ("POST", "/api/hea/procurements/p/preferences/confirm"),
+        ("POST", "/api/hea/procurements/p/evaluations"),
     ],
 )
 def test_guard_identifies_each_actual_hea_json_command(method, path):
@@ -104,7 +104,7 @@ def test_hea_body_failures_are_safe_and_publish_no_state(
     app = create_app(Settings(_env_file=None, upload_root=tmp_path))
     with TestClient(app) as client:
         response = client.post(
-            "/hea/procurements", content=content, headers={"Content-Length": "1"}
+            "/api/hea/procurements", content=content, headers={"Content-Length": "1"}
         )
         assert response.status_code == status
         assert "private-sentinel" not in response.text + caplog.text
@@ -132,7 +132,7 @@ def test_hea_stream_byte_bound_exact_and_missing_header(declared):
     scope = {
         "type": "http",
         "method": "POST",
-        "path": "/hea/procurements",
+        "path": "/api/hea/procurements",
         "headers": [(b"content-length", declared.encode())] if declared else [],
     }
     asyncio.run(BoundedJSONCommands(downstream, max_bytes=4)(scope, receive, send))

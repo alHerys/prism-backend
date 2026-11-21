@@ -71,7 +71,7 @@ def test_actual_stream_cap_before_downstream_and_stop_consumption(declared):
     scope = {
         "type": "http",
         "method": "POST",
-        "path": "/price-deviation/procurements/p/sessions",
+        "path": "/api/price-deviation/procurements/p/sessions",
         "headers": [(b"content-length", declared)] if declared else [],
     }
     asyncio.run(BoundedJSONCommands(downstream, max_bytes=5)(scope, receive, send))
@@ -81,9 +81,9 @@ def test_actual_stream_cap_before_downstream_and_stop_consumption(declared):
 
 def test_scoped_guard_does_not_read_upload_or_empty_extraction():
     for path in (
-        "/documents/procurements/p",
-        "/health",
-        "/hea/procurements/p/documents/d/extract",
+        "/api/documents/procurements/p",
+        "/api/health",
+        "/api/hea/procurements/p/documents/d/extract",
     ):
         seen = []
 
@@ -131,7 +131,7 @@ def test_strict_utf8_validation_handles_split_codepoints(chunks, accepted):
             {
                 "type": "http",
                 "method": "POST",
-                "path": "/price-deviation/procurements/p/sessions",
+                "path": "/api/price-deviation/procurements/p/sessions",
             },
             receive,
             send,

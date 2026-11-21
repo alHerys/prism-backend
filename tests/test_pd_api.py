@@ -30,16 +30,16 @@ MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 def http_flow(tmp_path):
     app = create_app(Settings(_env_file=None, upload_root=tmp_path / "runtime"))
     with TestClient(app) as client:
-        p = client.post("/hea/procurements", json={"name": "Synthetic PD"}).json()[
+        p = client.post("/api/hea/procurements", json={"name": "Synthetic PD"}).json()[
             "procurement_id"
         ]
         v = client.post(
-            f"/hea/procurements/{p}/vendors", json={"name": "Synthetic vendor"}
+            f"/api/hea/procurements/{p}/vendors", json={"name": "Synthetic vendor"}
         ).json()["vendor_id"]
         documents = []
         for role, price in (("OE", "100"), ("VENDOR_BID", "110.000000000000000001")):
             response = client.post(
-                f"/documents/procurements/{p}",
+                f"/api/documents/procurements/{p}",
                 params={
                     "role": role,
                     **({"vendor_id": v} if role == "VENDOR_BID" else {}),
@@ -51,7 +51,7 @@ def http_flow(tmp_path):
             )
             assert response.status_code == 201
             documents.append(response.json()["document_id"])
-        prefix = f"/price-deviation/procurements/{p}/sessions"
+        prefix = f"/api/price-deviation/procurements/{p}/sessions"
         created = client.post(
             prefix,
             json={
@@ -205,8 +205,10 @@ def test_pair_count_rejected_before_item_materialization():
 
 def test_openapi_pd_routes_bounded_string_contracts_and_no_status_input(http_flow):
     client, _, _, _, _, _ = http_flow
-    schema = client.get("/openapi.json").json()
-    paths = [path for path in schema["paths"] if path.startswith("/price-deviation/")]
+    schema = client.get("/api/openapi.json").json()
+    paths = [
+        path for path in schema["paths"] if path.startswith("/api/price-deviation/")
+    ]
     assert len(paths) == 7
     models = schema["components"]["schemas"]
     money = models["PairValues"]["properties"]["oe_unit_price"]["anyOf"][0]
@@ -219,7 +221,7 @@ def test_openapi_pd_routes_bounded_string_contracts_and_no_status_input(http_flo
 def test_cross_procurement_session_is_not_visible(http_flow):
     client, _, _, record, _, _ = http_flow
     response = client.get(
-        f"/price-deviation/procurements/{uuid4()}/sessions/{record['session_id']}"
+        f"/api/price-deviation/procurements/{uuid4()}/sessions/{record['session_id']}"
     )
     assert response.status_code == 404
 
@@ -242,7 +244,7 @@ def test_owned_sources_groups_revisions_acknowledgements_and_instance_isolation(
     client, app, prefix, initial, p, v = http_flow
     url = f"{prefix}/{initial['session_id']}"
     foreign = client.post(
-        f"/hea/procurements/{p}/vendors", json={"name": "Other vendor"}
+        f"/api/hea/procurements/{p}/vendors", json={"name": "Other vendor"}
     ).json()["vendor_id"]
     response = client.post(
         prefix,
@@ -294,10 +296,10 @@ def test_owned_sources_groups_revisions_acknowledgements_and_instance_isolation(
 def test_two_vendors_can_share_oe_with_isolated_sessions(http_flow):
     client, _, prefix, initial, p, _ = http_flow
     vendor = client.post(
-        f"/hea/procurements/{p}/vendors", json={"name": "Second synthetic vendor"}
+        f"/api/hea/procurements/{p}/vendors", json={"name": "Second synthetic vendor"}
     ).json()["vendor_id"]
     uploaded = client.post(
-        f"/documents/procurements/{p}",
+        f"/api/documents/procurements/{p}",
         params={"role": "VENDOR_BID", "vendor_id": vendor},
         headers={"Content-Type": MIME, "X-Document-Filename": "second.xlsx"},
         content=fixture(item()),

@@ -7,7 +7,7 @@ import sys
 from starlette.responses import JSONResponse
 
 PD_COMMAND = re.compile(
-    r"^/price-deviation/procurements/[^/]+/sessions"
+    r"^/api/price-deviation/procurements/[^/]+/sessions"
     r"(?:/[^/]+/(?P<command>selection|review|confirm|evaluations))?$"
 )
 
@@ -21,13 +21,13 @@ def is_pd_json_command(scope):
 
 
 HEA_COMMANDS = (
-    ("POST", re.compile(r"^/hea/procurements$")),
-    ("POST", re.compile(r"^/hea/procurements/[^/]+/vendors$")),
-    ("PUT", re.compile(r"^/hea/procurements/[^/]+/documents/[^/]+/review$")),
-    ("POST", re.compile(r"^/hea/procurements/[^/]+/documents/[^/]+/confirm$")),
-    ("PUT", re.compile(r"^/hea/procurements/[^/]+/preferences$")),
-    ("POST", re.compile(r"^/hea/procurements/[^/]+/preferences/confirm$")),
-    ("POST", re.compile(r"^/hea/procurements/[^/]+/evaluations$")),
+    ("POST", re.compile(r"^/api/hea/procurements$")),
+    ("POST", re.compile(r"^/api/hea/procurements/[^/]+/vendors$")),
+    ("PUT", re.compile(r"^/api/hea/procurements/[^/]+/documents/[^/]+/review$")),
+    ("POST", re.compile(r"^/api/hea/procurements/[^/]+/documents/[^/]+/confirm$")),
+    ("PUT", re.compile(r"^/api/hea/procurements/[^/]+/preferences$")),
+    ("POST", re.compile(r"^/api/hea/procurements/[^/]+/preferences/confirm$")),
+    ("POST", re.compile(r"^/api/hea/procurements/[^/]+/evaluations$")),
 )
 
 

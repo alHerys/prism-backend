@@ -35,12 +35,12 @@ def api_flow(payload_factory):
     app = create_app(Settings(_env_file=None))
     with TestClient(app) as client:
         p_response = client.post(
-            "/hea/procurements", json={"name": "Synthetic procurement"}
+            "/api/hea/procurements", json={"name": "Synthetic procurement"}
         )
         assert p_response.status_code == 201
         p = p_response.json()["procurement_id"]
         v_response = client.post(
-            f"/hea/procurements/{p}/vendors", json={"name": "Synthetic vendor"}
+            f"/api/hea/procurements/{p}/vendors", json={"name": "Synthetic vendor"}
         )
         assert v_response.status_code == 201
         v = v_response.json()["vendor_id"]
@@ -74,19 +74,20 @@ def evaluation_body(d, revision=1, pref_revision=1):
 def ready(client, p, d):
     assert (
         client.put(
-            f"/hea/procurements/{p}/preferences", json=preference_body()
+            f"/api/hea/procurements/{p}/preferences", json=preference_body()
         ).status_code
         == 200
     )
     assert (
         client.post(
-            f"/hea/procurements/{p}/preferences/confirm", json={"expected_revision": 1}
+            f"/api/hea/procurements/{p}/preferences/confirm",
+            json={"expected_revision": 1},
         ).status_code
         == 200
     )
     assert (
         client.post(
-            f"/hea/procurements/{p}/documents/{d}/confirm",
+            f"/api/hea/procurements/{p}/documents/{d}/confirm",
             json={"expected_revision": 1, "verified_issue_ids": []},
         ).status_code
         == 200
@@ -95,7 +96,7 @@ def ready(client, p, d):
 
 def test_full_http_flow_preserves_decimal_strings_source_and_old_results(api_flow):
     client, _, p, v, d = api_flow
-    review_url = f"/hea/procurements/{p}/documents/{d}/review"
+    review_url = f"/api/hea/procurements/{p}/documents/{d}/review"
     response = client.get(review_url)
     assert response.status_code == 200
     initial = response.json()
@@ -106,7 +107,7 @@ def test_full_http_flow_preserves_decimal_strings_source_and_old_results(api_flo
     assert initial["validation_issues"] == []
     ready(client, p, d)
     response = client.post(
-        f"/hea/procurements/{p}/evaluations", json=evaluation_body(d)
+        f"/api/hea/procurements/{p}/evaluations", json=evaluation_body(d)
     )
     assert response.status_code == 201
     old = response.json()
@@ -129,18 +130,18 @@ def test_full_http_flow_preserves_decimal_strings_source_and_old_results(api_flo
     ]
     assert (
         client.post(
-            f"/hea/procurements/{p}/documents/{d}/confirm",
+            f"/api/hea/procurements/{p}/documents/{d}/confirm",
             json={"expected_revision": 2, "verified_issue_ids": []},
         ).status_code
         == 200
     )
     new = client.post(
-        f"/hea/procurements/{p}/evaluations", json=evaluation_body(d, revision=2)
+        f"/api/hea/procurements/{p}/evaluations", json=evaluation_body(d, revision=2)
     )
     assert new.json()["result"]["leaderboard"][0]["calculation"]["hea"] == "308"
-    old_url = f"/hea/procurements/{p}/evaluations/{old['result']['evaluation_id']}"
+    old_url = f"/api/hea/procurements/{p}/evaluations/{old['result']['evaluation_id']}"
     assert client.get(old_url).json() == old
-    overview = client.get(f"/hea/procurements/{p}").json()
+    overview = client.get(f"/api/hea/procurements/{p}").json()
     assert overview["documents"][0]["revision"] == 2
     assert overview["documents"][0]["candidate_available"] is True
     assert len(overview["evaluations"]) == 2
@@ -148,17 +149,17 @@ def test_full_http_flow_preserves_decimal_strings_source_and_old_results(api_flo
 
 def test_unconfirmed_preferences_block_and_unconfirmed_document_is_excluded(api_flow):
     client, _, p, _, d = api_flow
-    url = f"/hea/procurements/{p}/evaluations"
+    url = f"/api/hea/procurements/{p}/evaluations"
     absent = client.post(url, json=evaluation_body(d, pref_revision=0))
     assert absent.status_code == 409
     assert absent.json()["error"]["code"] == "PREFERENCES_REQUIRED"
-    client.put(f"/hea/procurements/{p}/preferences", json=preference_body())
+    client.put(f"/api/hea/procurements/{p}/preferences", json=preference_body())
     assert (
         client.post(url, json=evaluation_body(d)).json()["error"]["code"]
         == "PREFERENCE_CONFIRMATION_REQUIRED"
     )
     client.post(
-        f"/hea/procurements/{p}/preferences/confirm", json={"expected_revision": 1}
+        f"/api/hea/procurements/{p}/preferences/confirm", json={"expected_revision": 1}
     )
     response = client.post(url, json=evaluation_body(d))
     assert response.status_code == 201
@@ -185,7 +186,7 @@ def test_api_partial_explicit_selection_and_duplicate_vendor(api_flow, payload_f
     body["documents"].append(
         {"document_id": other.source_document_id, "expected_revision": 1}
     )
-    response = client.post(f"/hea/procurements/{p}/evaluations", json=body)
+    response = client.post(f"/api/hea/procurements/{p}/evaluations", json=body)
     assert response.status_code == 201
     assert response.json()["result"]["status"] == "PARTIAL"
     assert (
@@ -195,7 +196,7 @@ def test_api_partial_explicit_selection_and_duplicate_vendor(api_flow, payload_f
         == d
     )
     body["documents"][1]["document_id"] = alternate.source_document_id
-    rejected = client.post(f"/hea/procurements/{p}/evaluations", json=body)
+    rejected = client.post(f"/api/hea/procurements/{p}/evaluations", json=body)
     assert rejected.status_code == 409
     assert rejected.json()["error"]["code"] == "DUPLICATE_VENDOR"
 
@@ -213,7 +214,7 @@ def test_api_ambiguous_missing_and_warning_confirmation(api_flow, payload_factor
         ),
         subtotal_sources=(None,),
     )
-    url = f"/hea/procurements/{p}/documents/{d}"
+    url = f"/api/hea/procurements/{p}/documents/{d}"
     review = client.get(url + "/review").json()
     assert review["record"]["values"]["knb"] is None
     assert review["validation_issues"] == [
@@ -251,7 +252,7 @@ def test_numeric_json_or_non_decimal_input_is_rejected_without_reflection(
     api_flow, bad, caplog
 ):
     client, _, p, _, d = api_flow
-    url = f"/hea/procurements/{p}/documents/{d}/review"
+    url = f"/api/hea/procurements/{p}/documents/{d}/review"
     values = client.get(url).json()["record"]["values"]
     values["hpb"] = bad
     response = client.put(url, json={"expected_revision": 1, "values": values})
@@ -278,12 +279,12 @@ def test_numeric_json_or_non_decimal_input_is_rejected_without_reflection(
 def test_no_authoritative_fields_can_be_injected(api_flow, extra):
     client, _, p, _, d = api_flow
     response = client.post(
-        f"/hea/procurements/{p}/documents/{d}/confirm",
+        f"/api/hea/procurements/{p}/documents/{d}/confirm",
         json={"expected_revision": 1, "verified_issue_ids": [], extra: "CONFIRMED"},
     )
     assert response.status_code == 422
     assert (
-        client.get(f"/hea/procurements/{p}/documents/{d}/review").json()["record"][
+        client.get(f"/api/hea/procurements/{p}/documents/{d}/review").json()["record"][
             "review_status"
         ]
         == "REVIEW_REQUIRED"
@@ -294,7 +295,7 @@ def test_no_authoritative_fields_can_be_injected(api_flow, extra):
 def test_revision_is_strict_positive_integer(api_flow, revision):
     client, _, p, _, d = api_flow
     response = client.post(
-        f"/hea/procurements/{p}/documents/{d}/confirm",
+        f"/api/hea/procurements/{p}/documents/{d}/confirm",
         json={"expected_revision": revision, "verified_issue_ids": []},
     )
     assert response.status_code == 422
@@ -302,7 +303,7 @@ def test_revision_is_strict_positive_integer(api_flow, revision):
 
 def test_stale_edit_returns_safe_conflict(api_flow):
     client, _, p, _, d = api_flow
-    url = f"/hea/procurements/{p}/documents/{d}/review"
+    url = f"/api/hea/procurements/{p}/documents/{d}/review"
     values = client.get(url).json()["record"]["values"]
     client.put(url, json={"expected_revision": 1, "values": {**values, "knb": "8"}})
     response = client.put(
@@ -321,7 +322,7 @@ def test_stale_edit_returns_safe_conflict(api_flow):
 
 def test_financial_error_does_not_reflect_rejected_amount(api_flow):
     client, _, p, _, d = api_flow
-    url = f"/hea/procurements/{p}/documents/{d}/review"
+    url = f"/api/hea/procurements/{p}/documents/{d}/review"
     values = client.get(url).json()["record"]["values"]
     response = client.put(
         url,
@@ -337,12 +338,13 @@ def test_financial_error_does_not_reflect_rejected_amount(api_flow):
 def test_unknown_field_and_malformed_json_are_sanitized(api_flow):
     client, _, p, _, _ = api_flow
     response = client.post(
-        "/hea/procurements", json={"name": "Okay", "secret-payload-key": "secret-value"}
+        "/api/hea/procurements",
+        json={"name": "Okay", "secret-payload-key": "secret-value"},
     )
     assert response.status_code == 422
     assert "secret" not in response.text
     response = client.put(
-        f"/hea/procurements/{p}/preferences",
+        f"/api/hea/procurements/{p}/preferences",
         content='{"private-data":',
         headers={"Content-Type": "application/json"},
     )
@@ -354,25 +356,28 @@ def test_foreign_resources_and_missing_ingress_endpoint(api_flow):
     client, service, p, _, d = api_flow
     other = service.create_procurement("Other").procurement_id
     assert (
-        client.get(f"/hea/procurements/{other}/documents/{d}/review").status_code == 404
+        client.get(f"/api/hea/procurements/{other}/documents/{d}/review").status_code
+        == 404
     )
-    response = client.post(f"/hea/procurements/{p}/documents/{d}/candidate", json={})
+    response = client.post(
+        f"/api/hea/procurements/{p}/documents/{d}/candidate", json={}
+    )
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "RESOURCE_NOT_FOUND"
-    assert client.get(f"/hea/procurements/{uuid4()}").status_code == 404
+    assert client.get(f"/api/hea/procurements/{uuid4()}").status_code == 404
 
 
 def test_app_instances_do_not_share_state(api_flow):
     _, _, p, _, _ = api_flow
     with TestClient(create_app(Settings(_env_file=None))) as other:
-        assert other.get(f"/hea/procurements/{p}").status_code == 404
+        assert other.get(f"/api/hea/procurements/{p}").status_code == 404
 
 
 @pytest.mark.parametrize("method", ["GET", "POST", "PUT"])
 def test_cors_allows_only_required_methods(method):
     with TestClient(create_app(Settings(_env_file=None))) as client:
         response = client.options(
-            "/hea/procurements",
+            "/api/hea/procurements",
             headers={
                 "Origin": "http://localhost:5173",
                 "Access-Control-Request-Method": method,
@@ -390,7 +395,7 @@ def test_cors_allows_only_required_methods(method):
 def test_cors_rejects_unneeded_methods_and_headers(method, header):
     with TestClient(create_app(Settings(_env_file=None))) as client:
         response = client.options(
-            "/hea/procurements",
+            "/api/hea/procurements",
             headers={
                 "Origin": "http://localhost:5173",
                 "Access-Control-Request-Method": method,
@@ -402,11 +407,11 @@ def test_cors_rejects_unneeded_methods_and_headers(method, header):
 
 def test_openapi_contains_contracts_and_no_upload_or_candidate_endpoint(api_flow):
     client, _, _, _, _ = api_flow
-    schema = client.get("/openapi.json").json()
+    schema = client.get("/api/openapi.json").json()
     hea_paths = {
         path
         for path in schema["paths"]
-        if path.startswith("/hea/") or path == "/health"
+        if path.startswith("/api/hea/") or path == "/api/health"
     }
     assert len(hea_paths) == 11  # health + ten HEA paths including extraction
     assert "ConfirmReviewCommand" in schema["components"]["schemas"]
@@ -437,7 +442,7 @@ def test_documented_synthetic_requests_satisfy_public_contracts():
     extract = examples.pop("extract_uploaded_form_a5")
     assert extract["method"] == "POST" and extract["body"] is None
     assert extract["path"] == (
-        "/hea/procurements/PROCUREMENT_UUID/documents/UPLOADED_FORM_A5_UUID/extract"
+        "/api/hea/procurements/PROCUREMENT_UUID/documents/UPLOADED_FORM_A5_UUID/extract"
     )
     assert "REVIEW_REQUIRED" in extract["requires"]
     assert examples.keys() == models.keys()

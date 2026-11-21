@@ -1,0 +1,49 @@
+# Local stack: PRISM backend + PostgreSQL. Values come from `.env` (see `.env.example`).
+name: prism-backend
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: prism
+      POSTGRES_DB: prism
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports:
+      # Reachable from the Mac for tests and local runs; never from the network.
+      - "127.0.0.1:${PRISM_DB_PORT:-5433}:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U prism -d prism"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PRISM_DATABASE_URL: postgresql+psycopg://prism:${POSTGRES_PASSWORD}@db:5432/prism
+      PRISM_UPLOAD_ROOT: /app/.runtime/uploads
+    ports:
+      - "127.0.0.1:${PRISM_APP_PORT:-8000}:8000"
+    volumes:
+      - uploads:/app/.runtime/uploads
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"
+      interval: 5s
+      timeout: 8s
+      retries: 12
+
+volumes:
+  db-data:
+  uploads:

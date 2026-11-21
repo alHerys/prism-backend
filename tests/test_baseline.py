@@ -5,23 +5,24 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.core.config import Settings
+from app.core.database import Database
 from app.main import create_app
 
 
 @pytest.fixture
-def client() -> TestClient:
+def client(database: Database) -> TestClient:
     settings = Settings(
         _env_file=None,
         app_name="Test API",
         cors_origins=["http://localhost:5173"],
     )
-    return TestClient(create_app(settings))
+    return TestClient(create_app(settings, database=database))
 
 
-def test_health_returns_liveness(client: TestClient) -> None:
-    response = client.get("/health")
+def test_health_checks_the_database(client: TestClient) -> None:
+    response = client.get("/api/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    assert response.json() == {"status": "ok", "database": "ok"}
 
 
 def test_environment_configures_application(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -29,11 +30,11 @@ def test_environment_configures_application(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("PRISM_CORS_ORIGINS", '["http://localhost:6000"]')
     application = create_app(Settings(_env_file=None))
     with TestClient(application) as configured_client:
-        assert configured_client.get("/openapi.json").json()["info"]["title"] == (
+        assert configured_client.get("/api/openapi.json").json()["info"]["title"] == (
             "Configured API"
         )
         response = configured_client.get(
-            "/health", headers={"Origin": "http://localhost:6000"}
+            "/api/health", headers={"Origin": "http://localhost:6000"}
         )
         assert response.headers["access-control-allow-origin"] == (
             "http://localhost:6000"
@@ -72,7 +73,7 @@ def test_wildcard_origins_are_rejected(origin: str) -> None:
 
 def test_allowed_origin_preflight(client: TestClient) -> None:
     response = client.options(
-        "/health",
+        "/api/health",
         headers={
             "Origin": "http://localhost:5173",
             "Access-Control-Request-Method": "GET",
@@ -85,7 +86,7 @@ def test_allowed_origin_preflight(client: TestClient) -> None:
 
 def test_unconfigured_origin_preflight_is_rejected(client: TestClient) -> None:
     response = client.options(
-        "/health",
+        "/api/health",
         headers={
             "Origin": "http://unconfigured.example",
             "Access-Control-Request-Method": "GET",

@@ -5,6 +5,11 @@ import pytest
 from app.modules.hea.application.service import HEAService
 from app.modules.hea.contracts.extraction import A5_FIELDS, FormA5ExtractionPayload
 from app.modules.hea.infrastructure.memory import InMemoryHEARepository
+from tests.database import point_application_at_test_database
+
+pytest_plugins = ["tests.database"]
+
+point_application_at_test_database()
 
 
 @pytest.fixture

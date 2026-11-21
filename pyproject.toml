@@ -1,5 +1,6 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-ra"
 
 [tool.ruff]
@@ -12,3 +13,4 @@ select = ["E", "F", "I", "B", "UP"]
 [tool.pyright]
 venvPath = "."
 venv = ".venv"
+pythonVersion = "3.14"

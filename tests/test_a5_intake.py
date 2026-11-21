@@ -48,7 +48,7 @@ def test_candidate_does_not_create_or_confirm_vendor(tmp_path):
     app = create_app(Settings(upload_root=tmp_path), a5_intelligence=fake)
     with TestClient(app) as client:
         result = client.post(
-            "/form-a5/extractions",
+            "/api/form-a5/extractions",
             content=pdf(),
             headers={
                 "Content-Type": "application/pdf",
@@ -68,7 +68,7 @@ def test_missing_key_fails_closed(tmp_path):
     )
     with TestClient(app) as client:
         result = client.post(
-            "/form-a5/extractions",
+            "/api/form-a5/extractions",
             content=pdf(),
             headers={
                 "Content-Type": "application/pdf",
@@ -89,7 +89,7 @@ def test_invalid_upload_never_calls_provider(tmp_path, content, limit, status):
     )
     with TestClient(app) as client:
         result = client.post(
-            "/form-a5/extractions",
+            "/api/form-a5/extractions",
             content=content,
             headers={
                 "Content-Type": "application/pdf",

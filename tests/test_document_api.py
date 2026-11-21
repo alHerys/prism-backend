@@ -17,10 +17,10 @@ def document_client(tmp_path):
     application = create_app(Settings(upload_root=tmp_path / "runtime"))
     with TestClient(application) as client:
         p = client.post(
-            "/hea/procurements", json={"name": "Synthetic procurement"}
+            "/api/hea/procurements", json={"name": "Synthetic procurement"}
         ).json()["procurement_id"]
         v = client.post(
-            f"/hea/procurements/{p}/vendors", json={"name": "Synthetic vendor"}
+            f"/api/hea/procurements/{p}/vendors", json={"name": "Synthetic vendor"}
         ).json()["vendor_id"]
         yield client, application, p, v
 
@@ -36,7 +36,7 @@ def post_pdf(setup, **changes):
         content=make_pdf(),
     )
     args.update(changes)
-    return client.post(f"/documents/procurements/{p}", **args)
+    return client.post(f"/api/documents/procurements/{p}", **args)
 
 
 def test_upload_and_metadata_api_with_hea_reference(document_client):
@@ -62,12 +62,14 @@ def test_upload_and_metadata_api_with_hea_reference(document_client):
         "cleaned_at",
     }
     d = record["document_id"]
-    assert client.get(f"/documents/procurements/{p}/{d}").json() == record
-    assert client.get(f"/documents/procurements/{p}").json() == [record]
-    overview = client.get(f"/hea/procurements/{p}").json()
+    assert client.get(f"/api/documents/procurements/{p}/{d}").json() == record
+    assert client.get(f"/api/documents/procurements/{p}").json() == [record]
+    overview = client.get(f"/api/hea/procurements/{p}").json()
     assert overview["documents"][0]["identity"]["source_document_id"] == d
     assert overview["documents"][0]["candidate_available"] is False
-    assert client.get(f"/hea/procurements/{p}/documents/{d}/review").status_code == 404
+    assert (
+        client.get(f"/api/hea/procurements/{p}/documents/{d}/review").status_code == 404
+    )
     assert application.state.document_service.read_content(p, d) == content
 
 
@@ -75,7 +77,7 @@ def test_upload_and_metadata_api_with_hea_reference(document_client):
 def test_workbook_upload_api(document_client, role):
     client, _, p, v = document_client
     response = client.post(
-        f"/documents/procurements/{p}",
+        f"/api/documents/procurements/{p}",
         params={"role": role, **({"vendor_id": v} if role == "VENDOR_BID" else {})},
         headers={
             "Content-Type": (
@@ -87,7 +89,7 @@ def test_workbook_upload_api(document_client, role):
     )
     assert response.status_code == 201
     assert response.json()["vendor_id"] == (v if role == "VENDOR_BID" else None)
-    assert not client.get(f"/hea/procurements/{p}").json()["documents"]
+    assert not client.get(f"/api/hea/procurements/{p}").json()["documents"]
 
 
 @pytest.mark.parametrize(
@@ -123,7 +125,7 @@ def test_actual_body_limits_even_chunked_or_lying_header(document_client, length
     if length is not None:
         headers["Content-Length"] = length
     response = client.post(
-        f"/documents/procurements/{p}",
+        f"/api/documents/procurements/{p}",
         params={"role": "FORM_A5", "vendor_id": v},
         headers=headers,
         content=iter((b"%PDF-", b"x" * 10, b"x" * 10)),
@@ -170,19 +172,19 @@ def test_storage_failure_503_no_public_record(document_client, monkeypatch):
     response = post_pdf(document_client)
     assert response.status_code == 503
     assert "secret" not in response.text
-    assert client.get(f"/documents/procurements/{p}").json() == []
-    assert client.get(f"/hea/procurements/{p}").json()["documents"] == []
+    assert client.get(f"/api/documents/procurements/{p}").json() == []
+    assert client.get(f"/api/hea/procurements/{p}").json()["documents"] == []
 
 
 def test_foreign_documents_and_unknown_owner_not_accessible(document_client):
     client, _, p, _ = document_client
     d = post_pdf(document_client).json()["document_id"]
-    foreign = client.post("/hea/procurements", json={"name": "Other"}).json()[
+    foreign = client.post("/api/hea/procurements", json={"name": "Other"}).json()[
         "procurement_id"
     ]
-    assert client.get(f"/documents/procurements/{foreign}/{d}").status_code == 404
-    assert client.get(f"/documents/procurements/{uuid4()}").status_code == 404
-    assert client.get(f"/documents/procurements/{p}/{uuid4()}").status_code == 404
+    assert client.get(f"/api/documents/procurements/{foreign}/{d}").status_code == 404
+    assert client.get(f"/api/documents/procurements/{uuid4()}").status_code == 404
+    assert client.get(f"/api/documents/procurements/{p}/{uuid4()}").status_code == 404
 
 
 def test_app_state_and_session_isolation(document_client, tmp_path):
@@ -192,7 +194,7 @@ def test_app_state_and_session_isolation(document_client, tmp_path):
     with TestClient(second) as another:
         assert (
             another.get(
-                f"/documents/procurements/{p}/{record['document_id']}"
+                f"/api/documents/procurements/{p}/{record['document_id']}"
             ).status_code
             == 404
         )
@@ -201,7 +203,9 @@ def test_app_state_and_session_isolation(document_client, tmp_path):
             != first.state.document_service.storage.session
         )
     assert (
-        client.get(f"/documents/procurements/{p}/{record['document_id']}").status_code
+        client.get(
+            f"/api/documents/procurements/{p}/{record['document_id']}"
+        ).status_code
         == 200
     )
 
@@ -209,7 +213,7 @@ def test_app_state_and_session_isolation(document_client, tmp_path):
 def test_cors_header_and_openapi_binary_schema(document_client):
     client, _, p, _ = document_client
     response = client.options(
-        f"/documents/procurements/{p}",
+        f"/api/documents/procurements/{p}",
         headers={
             "Origin": "http://localhost:5173",
             "Access-Control-Request-Method": "POST",
@@ -218,8 +222,8 @@ def test_cors_header_and_openapi_binary_schema(document_client):
     )
     assert response.status_code == 200
     assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
-    schema = client.get("/openapi.json").json()
-    upload = schema["paths"]["/documents/procurements/{p}"]["post"]
+    schema = client.get("/api/openapi.json").json()
+    upload = schema["paths"]["/api/documents/procurements/{p}"]["post"]
     header = next(x for x in upload["parameters"] if x["in"] == "header")
     assert (
         header["name"] == "X-Document-Filename"
@@ -232,7 +236,7 @@ def test_cors_header_and_openapi_binary_schema(document_client):
     assert all(
         "candidate" not in path and "extract" not in path
         for path in schema["paths"]
-        if path.startswith("/documents/")
+        if path.startswith("/api/documents/")
     )
 
 
@@ -243,7 +247,7 @@ def test_cleaned_metadata_exposed_with_controlled_internal_read_failure(
     record = post_pdf(document_client).json()
     d = record["document_id"]
     application.state.document_service.cleanup(p, d)
-    response = client.get(f"/documents/procurements/{p}/{d}")
+    response = client.get(f"/api/documents/procurements/{p}/{d}")
     assert response.status_code == 200 and response.json()["storage_state"] == "CLEANED"
     with pytest.raises(DocumentError) as error:
         application.state.document_service.read_content(p, d)
