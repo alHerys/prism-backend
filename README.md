@@ -230,6 +230,45 @@ figures. The older `/api/documents/procurements/...` routes below keep their
 in-memory documents for the older HEA and Harga Timpang routes and are not used
 by the frontend.
 
+## Preferensi and Hasil Evaluasi HEA
+
+Preferensi live in `hea_preferences` (one pair per Pengadaan, `NUMERIC` ratios,
+revision, who confirmed). A Hasil Evaluasi is a row in `hea_evaluations` plus one
+`NUMERIC` row per ranked Vendor in `hea_evaluation_vendors`, and a frozen `JSONB`
+copy (`snapshot`) of the Pengadaan, Preferensi, policy (`hea-sample-v1`,
+provisional thresholds), every reviewed Form A5 used (review, revision,
+filename, hash, candidate id), the Vendors left out, and the results. Nothing in
+a saved result changes when a Form A5 or the Preferensi are corrected later.
+
+| Route | Answer |
+| --- | --- |
+| `GET /api/hea/preferences` | `{items}`: every Pengadaan that has Preferensi |
+| `GET /api/procurements/{id}/hea/preferences` | Revision 0 and null values while nothing was typed |
+| `PUT /api/procurements/{id}/hea/preferences` `{expected_revision, preferensi_barang, preferensi_jasa}` | Other values raise the revision and undo the confirmation; the same values change nothing |
+| `POST /api/procurements/{id}/hea/preferences/confirmation` `{expected_revision}` | Confirmed |
+| `POST /api/procurements/{id}/hea/evaluations` `{expected_preferences_revision, documents: [{document_id, expected_revision}]}` | `201` a new Hasil Evaluasi; `200` the latest one when the inputs are the same |
+| `GET /api/hea/evaluations`, `GET /api/procurements/{id}/hea/evaluations` | `{items}`, newest first |
+| `GET /api/procurements/{id}/hea/evaluations/{evaluation_id}` | One Hasil Evaluasi |
+| `POST /api/procurements/{id}/hea/evaluations/{evaluation_id}/exports` | `204`; records Aktivitas `EXPORTED` (the report is made in the browser) |
+
+A Hasil Evaluasi is `{id, procurement_id, status: COMPLETE|PARTIAL, created_at,
+created_by, results, snapshot}`; each result carries `vendor_id, vendor_name,
+document_id, document_revision, rank, tied`, the five figures, `total`,
+`tkdn_gabungan` (null when HPB + HPJ is zero), `kp_barang, kp_jasa, he_barang,
+he_jasa, he_gabungan, hea` at full precision and `hea_display` in whole rupiah
+(`ROUND_HALF_UP`). The behaviour follows the frontend: Preferensi have no
+defaults and must be confirmed (`422 PREFERENCES_REQUIRED`); only current,
+confirmed Form A5 are used, one per Vendor (`409 STALE_REVISION`,
+`409 DOCUMENT_REMOVED`, `409 DOCUMENT_REPLACED`, `422 CONFIRMATION_REQUIRED`,
+`422 DUPLICATE_VENDOR`, `422 DOCUMENTS_REQUIRED`); Vendors without a selected
+Form A5, or found invalid by the domain, are listed in `snapshot.excluded` and
+make the result `PARTIAL`. The figures come from `form_a5_reviews` and go
+through `app.modules.hea.domain.evaluate_vendors`. "Dihitung oleh" and the
+Aktivitas `EVALUATED` / `CORRECTED` / `CONFIRMED` take their actor from the
+session. `tests/test_hea_equivalence.py` compares the server with the frontend's
+browser calculator on its synthetic Pengadaan (`tests/fixtures/hea-equivalence.json`,
+written by the frontend test `hea-equivalence.test.ts`).
+
 ## Database
 
 `app.core.database` owns the engine. Modules declare tables on its `Base`,

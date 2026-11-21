@@ -22,7 +22,6 @@ from ..application import review as review_service
 from ..application import stored
 from ..application.ports import OriginalFiles
 from ..contracts import DocumentError, DocumentRole
-from ..domain.form_a5_review import A5_FIGURES, text
 from ..infrastructure.validation import (
     PDF_MIME,
     StructuralContentValidator,
@@ -132,52 +131,8 @@ class DocumentList(BaseModel):
     items: list[DocumentOut]
 
 
-def _actor(actor) -> dict | None:
-    if actor is None:
-        return None
-    return {"account_id": str(actor.account_id), "name": actor.name}
-
-
-def _amounts(total) -> dict:
-    return {
-        "domestic": text(total.domestic),
-        "foreign": text(total.foreign),
-        "total": text(total.total),
-    }
-
-
 def review_json(review: review_service.Review) -> dict:
-    values = review.values
-    table = values.table
-    return {
-        "revision": review.revision,
-        "status": review.status,
-        "values": {
-            f: None if (v := getattr(values, f)) is None else text(v)
-            for f in A5_FIGURES
-        },
-        "komponen_biaya": None
-        if table is None
-        else {
-            "goods": [{"name": x.name, **_amounts(x)} for x in table.goods],
-            "services": [{"name": x.name, **_amounts(x)} for x in table.services],
-            "printed": {
-                "goods": _amounts(table.printed_goods),
-                "services": _amounts(table.printed_services),
-                "combined": _amounts(table.printed_combined),
-                "offer_total": text(table.printed_offer_total),
-            },
-        },
-        "warnings": [{"id": w.id, "message": w.message} for w in review.warnings],
-        "verified_issue_ids": list(review.verified_issue_ids),
-        "corrected_fields": list(review.corrected_fields),
-        "updated_at": review.updated_at.isoformat() if review.updated_at else None,
-        "updated_by": _actor(review.updated_by),
-        "confirmed_at": review.confirmed_at.isoformat()
-        if review.confirmed_at
-        else None,
-        "confirmed_by": _actor(review.confirmed_by),
-    }
+    return review_service.review_record(review)
 
 
 def document_json(document: stored.StoredDocument) -> dict:

@@ -415,7 +415,8 @@ def test_openapi_contains_contracts_and_no_upload_or_candidate_endpoint(api_flow
     hea_paths = {
         path
         for path in schema["paths"]
-        if path.startswith("/api/hea/") or path == "/api/health"
+        # The in-memory baseline routes; the stored HEA lists are tested apart.
+        if path.startswith("/api/hea/procurements") or path == "/api/health"
     }
     assert len(hea_paths) == 11  # health + ten HEA paths including extraction
     assert "ConfirmReviewCommand" in schema["components"]["schemas"]

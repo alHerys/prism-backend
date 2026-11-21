@@ -40,7 +40,9 @@ from app.modules.extraction.selection import select_provider
 from app.modules.extraction.service import FormA5Extraction
 from app.modules.hea.api.errors import install_error_handlers
 from app.modules.hea.api.router import router as hea_router
+from app.modules.hea.api.stored_router import router as stored_hea_router
 from app.modules.hea.application.service import HEAService
+from app.modules.hea.application.stored import HEAError
 from app.modules.hea.contracts.diagnostics import DiagnosticFormA5Extractor
 from app.modules.hea.infrastructure.local_extractor import LocalTextFormA5Extractor
 from app.modules.hea.infrastructure.local_parser import PARSER_VERSION
@@ -194,6 +196,21 @@ def create_app(
             },
         )
 
+    @application.exception_handler(HEAError)
+    async def hea_error(request, exc):
+        return JSONResponse(
+            status_code=exc.status,
+            content={
+                "error": {
+                    "code": exc.code,
+                    "message": "The HEA command was rejected.",
+                    "issues": []
+                    if exc.field is None
+                    else [{"code": exc.code, "field": exc.field}],
+                }
+            },
+        )
+
     @application.exception_handler(RevisionConflict)
     async def revision_conflict(request, exc):
         return JSONResponse(
@@ -224,6 +241,7 @@ def create_app(
     application.include_router(procurement_router, prefix=API_PREFIX)
     application.include_router(activity_router, prefix=API_PREFIX)
     application.include_router(stored_documents_router, prefix=API_PREFIX)
+    application.include_router(stored_hea_router, prefix=API_PREFIX)
     application.include_router(a5_intake_router, prefix=API_PREFIX)
     application.include_router(pd_router, prefix=API_PREFIX)
     application.add_middleware(BoundedJSONCommands)

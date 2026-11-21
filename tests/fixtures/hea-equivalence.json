@@ -1,0 +1,907 @@
+[
+  {
+    "name": "proc-pipa-penyalur",
+    "preferences": {
+      "preferensi_barang": "0.11",
+      "preferensi_jasa": "0.07"
+    },
+    "vendors": [
+      {
+        "name": "PT Tanjung Arus Pipindo",
+        "values": {
+          "hpb": "3751691000",
+          "hpj": "2156541000",
+          "knb": "95000000",
+          "tkdn_barang": "0.418",
+          "tkdn_jasa": "0.364"
+        }
+      },
+      {
+        "name": "PT Selat Baruna Konstruksi",
+        "values": {
+          "hpb": "4007514000",
+          "hpj": "2280163000",
+          "knb": "120000000",
+          "tkdn_barang": "0.262",
+          "tkdn_jasa": "0.318"
+        }
+      },
+      {
+        "name": "CV Lintang Pesisir Mekanikal",
+        "values": {
+          "hpb": "3706676000",
+          "hpj": "2090100000",
+          "knb": "80000000",
+          "tkdn_barang": "0.305",
+          "tkdn_jasa": "0.297"
+        }
+      },
+      {
+        "name": "PT Bumi Kenanga Rekayasa",
+        "values": {
+          "hpb": "3990701000",
+          "hpj": "2298083000",
+          "knb": "140000000",
+          "tkdn_barang": "0.512",
+          "tkdn_jasa": "0.455"
+        }
+      }
+    ],
+    "expected": {
+      "status": "COMPLETE",
+      "excluded": [],
+      "rows": [
+        {
+          "vendor": "CV Lintang Pesisir Mekanikal",
+          "rank": 1,
+          "hea": "5756453829.0358473223356393014367955106187412316772",
+          "display": "Rp5.756.453.829",
+          "calculation": {
+            "total": "5796776000",
+            "tkdnCombined": "0.30211550006417360270605591797923535427278887436741",
+            "kpb": "0.03355",
+            "kpj": "0",
+            "heGoods": "3586353829.0358473223356393014367955106187412316772",
+            "heServices": "2090100000",
+            "heCombined": "5676453829.0358473223356393014367955106187412316772"
+          }
+        },
+        {
+          "vendor": "PT Tanjung Arus Pipindo",
+          "rank": 2,
+          "hea": "5784728896.9260045564662973488776589527837003892087",
+          "display": "Rp5.784.728.897",
+          "calculation": {
+            "total": "5908232000",
+            "tkdnCombined": "0.39828966804282567102984446108412804371933938951619",
+            "kpb": "0.04598",
+            "kpj": "0.02548",
+            "heGoods": "3586771257.5766267041434826669725998585058987743552",
+            "heServices": "2102957639.3493778523228146819050590942778016148535",
+            "heCombined": "5689728896.9260045564662973488776589527837003892087"
+          }
+        },
+        {
+          "vendor": "PT Bumi Kenanga Rekayasa",
+          "rank": 3,
+          "hea": "6145076415.7952872621662279952139914754159099626311",
+          "display": "Rp6.145.076.416",
+          "calculation": {
+            "total": "6288784000",
+            "tkdnCombined": "0.49117073777696928372798302501723703660357868866223",
+            "kpb": "0.05632",
+            "kpj": "0.03185",
+            "heGoods": "3777928089.9727355346864586488942744622841563162678",
+            "heServices": "2227148325.8225517274797693463197170131317536463633",
+            "heCombined": "6005076415.7952872621662279952139914754159099626311"
+          }
+        },
+        {
+          "vendor": "PT Selat Baruna Konstruksi",
+          "rank": 4,
+          "hea": "6245764621.0756503316594830370066250156339387194739",
+          "display": "Rp6.245.764.621",
+          "calculation": {
+            "total": "6287677000",
+            "tkdnCombined": "0.28230783833202627933973071453893067344267207110034",
+            "kpb": "0.02882",
+            "kpj": "0.02226",
+            "heGoods": "3895252813.9033067008806205167084621216539336327054",
+            "heServices": "2230511807.1723436307788625202981628939800050867685",
+            "heCombined": "6125764621.0756503316594830370066250156339387194739"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "proc-tangki-timbun",
+    "preferences": {
+      "preferensi_barang": "0.1",
+      "preferensi_jasa": "0.05"
+    },
+    "vendors": [
+      {
+        "name": "PT Sungai Lebar Rekatama",
+        "values": {
+          "hpb": "2400000000",
+          "hpj": "3150000000",
+          "knb": "185000000",
+          "tkdn_barang": "0.249",
+          "tkdn_jasa": "0.275"
+        }
+      },
+      {
+        "name": "PT Kayu Ara Teknindo",
+        "values": {
+          "hpb": "2650000000",
+          "hpj": "2940000000",
+          "knb": "145000000",
+          "tkdn_barang": "0.216",
+          "tkdn_jasa": "0.26"
+        }
+      },
+      {
+        "name": "CV Bukit Lumpang Mandiri",
+        "values": {
+          "hpb": "2800000000",
+          "hpj": "3300000000",
+          "knb": "120000000",
+          "tkdn_barang": "0.45",
+          "tkdn_jasa": "0.38"
+        }
+      }
+    ],
+    "expected": {
+      "status": "COMPLETE",
+      "excluded": [],
+      "rows": [
+        {
+          "vendor": "PT Kayu Ara Teknindo",
+          "rank": 1,
+          "hea": "5735000000",
+          "display": "Rp5.735.000.000",
+          "calculation": {
+            "total": "5590000000",
+            "tkdnCombined": "0.23914132379248658318425760286225402504472271914132",
+            "kpb": "0",
+            "kpj": "0",
+            "heGoods": "2650000000",
+            "heServices": "2940000000",
+            "heCombined": "5590000000"
+          }
+        },
+        {
+          "vendor": "PT Sungai Lebar Rekatama",
+          "rank": 1,
+          "hea": "5735000000",
+          "display": "Rp5.735.000.000",
+          "calculation": {
+            "total": "5550000000",
+            "tkdnCombined": "0.26375675675675675675675675675675675675675675675676",
+            "kpb": "0",
+            "kpj": "0",
+            "heGoods": "2400000000",
+            "heServices": "3150000000",
+            "heCombined": "5550000000"
+          }
+        },
+        {
+          "vendor": "CV Bukit Lumpang Mandiri",
+          "rank": 3,
+          "hea": "6037894924.6611040939846270149456968319630372210301",
+          "display": "Rp6.037.894.925",
+          "calculation": {
+            "total": "6100000000",
+            "tkdnCombined": "0.41213114754098360655737704918032786885245901639344",
+            "kpb": "0.045",
+            "kpj": "0.019",
+            "heGoods": "2679425837.3205741626794258373205741626794258373206",
+            "heServices": "3238469087.3405299313052011776251226692836113837095",
+            "heCombined": "5917894924.6611040939846270149456968319630372210301"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "proc-genset",
+    "preferences": {
+      "preferensi_barang": "0.125",
+      "preferensi_jasa": "0.06"
+    },
+    "vendors": [
+      {
+        "name": "PT Daya Lentera Kencana",
+        "values": {
+          "hpb": "3860000000",
+          "hpj": "0",
+          "knb": "64000000",
+          "tkdn_barang": "0.32",
+          "tkdn_jasa": "0"
+        }
+      },
+      {
+        "name": "PT Rimba Arus Elektrindo",
+        "values": {
+          "hpb": "3720000000",
+          "hpj": "210000000",
+          "knb": "58000000",
+          "tkdn_barang": "0.28",
+          "tkdn_jasa": "0.42"
+        }
+      }
+    ],
+    "expected": {
+      "status": "COMPLETE",
+      "excluded": [],
+      "rows": [
+        {
+          "vendor": "PT Daya Lentera Kencana",
+          "rank": 1,
+          "hea": "3775538461.5384615384615384615384615384615384615385",
+          "display": "Rp3.775.538.462",
+          "calculation": {
+            "total": "3860000000",
+            "tkdnCombined": "0.32",
+            "kpb": "0.04",
+            "kpj": "0",
+            "heGoods": "3711538461.5384615384615384615384615384615384615385",
+            "heServices": "0",
+            "heCombined": "3711538461.5384615384615384615384615384615384615385"
+          }
+        },
+        {
+          "vendor": "PT Rimba Arus Elektrindo",
+          "rank": 2,
+          "hea": "3857040978.9252856989374996465871629148359881705655",
+          "display": "Rp3.857.040.979",
+          "calculation": {
+            "total": "3930000000",
+            "tkdnCombined": "0.28748091603053435114503816793893129770992366412214",
+            "kpb": "0.035",
+            "kpj": "0.0252",
+            "heGoods": "3594202898.550724637681159420289855072463768115942",
+            "heServices": "204838080.37456106125634022629730784237222005462349",
+            "heCombined": "3799040978.9252856989374996465871629148359881705655"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "proc-proteksi-kebakaran",
+    "preferences": {
+      "preferensi_barang": "0.15",
+      "preferensi_jasa": "0.08"
+    },
+    "vendors": [
+      {
+        "name": "PT Sigap Rimbawan Proteksi Kebakaran dan Rekayasa Keselamatan Industri",
+        "values": {
+          "hpb": "4200000000",
+          "hpj": "3100000000",
+          "knb": "140000000",
+          "tkdn_barang": "0.36",
+          "tkdn_jasa": "0.34"
+        }
+      },
+      {
+        "name": "PT Lembayung Saka Hidranindo",
+        "values": {
+          "hpb": "3950000000",
+          "hpj": "3280000000",
+          "knb": "125000000",
+          "tkdn_barang": "0.41",
+          "tkdn_jasa": "0.3"
+        }
+      },
+      {
+        "name": "CV Tirta Pualam Sejati",
+        "values": {
+          "hpb": "4480000000",
+          "hpj": "2900000000",
+          "knb": "160000000",
+          "tkdn_barang": "0.27",
+          "tkdn_jasa": "0.29"
+        }
+      },
+      {
+        "name": "PT Cakra Embun Instalasi Pemadam Api dan Sistem Alarm Kebakaran Terpadu",
+        "values": {
+          "hpb": "3800000000",
+          "hpj": "3650000000",
+          "knb": "110000000",
+          "tkdn_barang": "0.52",
+          "tkdn_jasa": "0.47"
+        }
+      },
+      {
+        "name": "PT Arunika Pelita Safetindo",
+        "values": {
+          "hpb": "4050000000",
+          "hpj": "3020010000",
+          "knb": "150000000",
+          "tkdn_barang": "0.33",
+          "tkdn_jasa": "0.36"
+        }
+      },
+      {
+        "name": "PT Gemintang Rasa Teknik Pemadam",
+        "values": {
+          "hpb": "4620000000",
+          "hpj": "3400000000",
+          "knb": "95000000",
+          "tkdn_barang": "0.22",
+          "tkdn_jasa": "0.25"
+        }
+      }
+    ],
+    "expected": {
+      "status": "COMPLETE",
+      "excluded": [],
+      "rows": [
+        {
+          "vendor": "PT Arunika Pelita Safetindo",
+          "rank": 1,
+          "hea": "6944448973.8874395494558987950271809800564143334195",
+          "display": "Rp6.944.448.974",
+          "calculation": {
+            "total": "7070010000",
+            "tkdnCombined": "0.34281473434973925072241764863133149740948032605329",
+            "kpb": "0.0495",
+            "kpj": "0.0288",
+            "heGoods": "3858980466.8889947594092424964268699380657455931396",
+            "heServices": "2935468506.9984447900466562986003110419906687402799",
+            "heCombined": "6794448973.8874395494558987950271809800564143334195"
+          }
+        },
+        {
+          "vendor": "PT Lembayung Saka Hidranindo",
+          "rank": 2,
+          "hea": "7049274317.0042392840320301460197833254828073480923",
+          "display": "Rp7.049.274.317",
+          "calculation": {
+            "total": "7230000000",
+            "tkdnCombined": "0.36009681881051175656984785615491009681881051175657",
+            "kpb": "0.0615",
+            "kpj": "0.024",
+            "heGoods": "3721149317.0042392840320301460197833254828073480923",
+            "heServices": "3203125000",
+            "heCombined": "6924274317.0042392840320301460197833254828073480923"
+          }
+        },
+        {
+          "vendor": "PT Sigap Rimbawan Proteksi Kebakaran dan Rekayasa Keselamatan Industri",
+          "rank": 3,
+          "hea": "7142732506.9310208255747279315705781860528353638712",
+          "display": "Rp7.142.732.507",
+          "calculation": {
+            "total": "7300000000",
+            "tkdnCombined": "0.35150684931506849315068493150684931506849315068493",
+            "kpb": "0.054",
+            "kpj": "0.0272",
+            "heGoods": "3984819734.3453510436432637571157495256166982922201",
+            "heServices": "3017912772.5856697819314641744548286604361370716511",
+            "heCombined": "7002732506.9310208255747279315705781860528353638712"
+          }
+        },
+        {
+          "vendor": "PT Cakra Embun Instalasi Pemadam Api dan Sistem Alarm Kebakaran Terpadu",
+          "rank": 4,
+          "hea": "7152779612.7212362480563824324150351245846344425483",
+          "display": "Rp7.152.779.613",
+          "calculation": {
+            "total": "7450000000",
+            "tkdnCombined": "0.49550335570469798657718120805369127516778523489933",
+            "kpb": "0.078",
+            "kpj": "0.0376",
+            "heGoods": "3525046382.1892393320964749536178107606679035250464",
+            "heServices": "3517733230.5319969159599074787972243639167309175019",
+            "heCombined": "7042779612.7212362480563824324150351245846344425483"
+          }
+        },
+        {
+          "vendor": "CV Tirta Pualam Sejati",
+          "rank": 5,
+          "hea": "7365622296.9726093224411340701585776069197501201346",
+          "display": "Rp7.365.622.297",
+          "calculation": {
+            "total": "7380000000",
+            "tkdnCombined": "0.27785907859078590785907859078590785907859078590786",
+            "kpb": "0.0405",
+            "kpj": "0",
+            "heGoods": "4305622296.9726093224411340701585776069197501201346",
+            "heServices": "2900000000",
+            "heCombined": "7205622296.9726093224411340701585776069197501201346"
+          }
+        },
+        {
+          "vendor": "PT Gemintang Rasa Teknik Pemadam",
+          "rank": 6,
+          "hea": "8115000000",
+          "display": "Rp8.115.000.000",
+          "calculation": {
+            "total": "8020000000",
+            "tkdnCombined": "0.23271820448877805486284289276807980049875311720698",
+            "kpb": "0",
+            "kpj": "0",
+            "heGoods": "4620000000",
+            "heServices": "3400000000",
+            "heCombined": "8020000000"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "proc-dermaga",
+    "preferences": {
+      "preferensi_barang": "0.15",
+      "preferensi_jasa": "0.075"
+    },
+    "vendors": [
+      {
+        "name": "PT Karang Bahari Wiratama",
+        "values": {
+          "hpb": "2526485000",
+          "hpj": "1759969000",
+          "knb": "65000000",
+          "tkdn_barang": "0.336",
+          "tkdn_jasa": "0.412"
+        }
+      },
+      {
+        "name": "CV Lumut Samudra Catindo",
+        "values": {
+          "hpb": "2529301000",
+          "hpj": "1643307000",
+          "knb": "90000000",
+          "tkdn_barang": "0.284",
+          "tkdn_jasa": "0.316"
+        }
+      }
+    ],
+    "expected": {
+      "status": "COMPLETE",
+      "excluded": [],
+      "rows": [
+        {
+          "vendor": "CV Lumut Samudra Catindo",
+          "rank": 1,
+          "hea": "4121217587.9198015661097479848443603459697102702025",
+          "display": "Rp4.121.217.588",
+          "calculation": {
+            "total": "4172608000",
+            "tkdnCombined": "0.29660262742150712456094605580011350215500713223001",
+            "kpb": "0.0426",
+            "kpj": "0.0237",
+            "heGoods": "2425955304.0475733742566660272395933243813543065413",
+            "heServices": "1605262283.8722281918530819576047670215883559636612",
+            "heCombined": "4031217587.9198015661097479848443603459697102702025"
+          }
+        },
+        {
+          "vendor": "PT Karang Bahari Wiratama",
+          "rank": 2,
+          "hea": "4177475925.8227694920040068804630002237783192423423",
+          "display": "Rp4.177.475.926",
+          "calculation": {
+            "total": "4286454000",
+            "tkdnCombined": "0.36720473099676329198913600845827343533839392654161",
+            "kpb": "0.0504",
+            "kpj": "0.0309",
+            "heGoods": "2405259900.9900990099009900990099009900990099009901",
+            "heServices": "1707216024.8326704821030167814530992336793093413522",
+            "heCombined": "4112475925.8227694920040068804630002237783192423423"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "hpj-rp0",
+    "preferences": {
+      "preferensi_barang": "0.25",
+      "preferensi_jasa": "0.075"
+    },
+    "vendors": [
+      {
+        "name": "PT Barang Saja",
+        "values": {
+          "hpb": "1250000000",
+          "hpj": "0",
+          "knb": "15000000",
+          "tkdn_barang": "0.62",
+          "tkdn_jasa": "0"
+        }
+      },
+      {
+        "name": "PT Tanpa Biaya",
+        "values": {
+          "hpb": "0",
+          "hpj": "0",
+          "knb": "125000",
+          "tkdn_barang": "0.5",
+          "tkdn_jasa": "0.4"
+        }
+      },
+      {
+        "name": "PT Campuran",
+        "values": {
+          "hpb": "830000000",
+          "hpj": "415000000",
+          "knb": "0",
+          "tkdn_barang": "0.41",
+          "tkdn_jasa": "0.33"
+        }
+      }
+    ],
+    "expected": {
+      "status": "COMPLETE",
+      "excluded": [],
+      "rows": [
+        {
+          "vendor": "PT Tanpa Biaya",
+          "rank": 1,
+          "hea": "125000",
+          "display": "Rp125.000",
+          "calculation": {
+            "total": "0",
+            "kpb": "0.125",
+            "kpj": "0.03",
+            "heGoods": "0",
+            "heServices": "0",
+            "heCombined": "0"
+          }
+        },
+        {
+          "vendor": "PT Barang Saja",
+          "rank": 2,
+          "hea": "1097251082.2510822510822510822510822510822510822511",
+          "display": "Rp1.097.251.082",
+          "calculation": {
+            "total": "1250000000",
+            "tkdnCombined": "0.62",
+            "kpb": "0.155",
+            "kpj": "0",
+            "heGoods": "1082251082.2510822510822510822510822510822510822511",
+            "heServices": "0",
+            "heCombined": "1082251082.2510822510822510822510822510822510822511"
+          }
+        },
+        {
+          "vendor": "PT Campuran",
+          "rank": 3,
+          "hea": "1157811290.7356973854028884872644674686984658057742",
+          "display": "Rp1.157.811.291",
+          "calculation": {
+            "total": "1245000000",
+            "tkdnCombined": "0.38333333333333333333333333333333333333333333333333",
+            "kpb": "0.1025",
+            "kpj": "0.02475",
+            "heGoods": "752834467.12018140589569160997732426303854875283447",
+            "heServices": "404976823.61551597950719687728714320565991705293974",
+            "heCombined": "1157811290.7356973854028884872644674686984658057742"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "tkdn-di-ambang",
+    "preferences": {
+      "preferensi_barang": "0.25",
+      "preferensi_jasa": "0.075"
+    },
+    "vendors": [
+      {
+        "name": "PT Tepat Ambang",
+        "values": {
+          "hpb": "1000000000",
+          "hpj": "400000000",
+          "knb": "5000000",
+          "tkdn_barang": "0.25",
+          "tkdn_jasa": "0.3"
+        }
+      },
+      {
+        "name": "PT Di Bawah Ambang",
+        "values": {
+          "hpb": "1000000000",
+          "hpj": "400000000",
+          "knb": "5000000",
+          "tkdn_barang": "0.2499",
+          "tkdn_jasa": "0.2999"
+        }
+      },
+      {
+        "name": "PT Barang Di Bawah",
+        "values": {
+          "hpb": "990000000",
+          "hpj": "410000000",
+          "knb": "5000000",
+          "tkdn_barang": "0.2499",
+          "tkdn_jasa": "0.45"
+        }
+      }
+    ],
+    "expected": {
+      "status": "COMPLETE",
+      "excluded": [],
+      "rows": [
+        {
+          "vendor": "PT Tepat Ambang",
+          "rank": 1,
+          "hea": "1337374514.5980152452178915576010355242341435351647",
+          "display": "Rp1.337.374.515",
+          "calculation": {
+            "total": "1400000000",
+            "tkdnCombined": "0.26428571428571428571428571428571428571428571428571",
+            "kpb": "0.0625",
+            "kpj": "0.0225",
+            "heGoods": "941176470.58823529411764705882352941176470588235294",
+            "heServices": "391198044.00977995110024449877750611246943765281174",
+            "heCombined": "1332374514.5980152452178915576010355242341435351647"
+          }
+        },
+        {
+          "vendor": "PT Barang Di Bawah",
+          "rank": 2,
+          "hea": "1391614268.4401451027811366384522370012091898428053",
+          "display": "Rp1.391.614.268",
+          "calculation": {
+            "total": "1400000000",
+            "tkdnCombined": "0.30850071428571428571428571428571428571428571428571",
+            "kpb": "0",
+            "kpj": "0.03375",
+            "heGoods": "990000000",
+            "heServices": "396614268.44014510278113663845223700120918984280532",
+            "heCombined": "1386614268.4401451027811366384522370012091898428053"
+          }
+        },
+        {
+          "vendor": "PT Di Bawah Ambang",
+          "rank": 3,
+          "hea": "1405000000",
+          "display": "Rp1.405.000.000",
+          "calculation": {
+            "total": "1400000000",
+            "tkdnCombined": "0.26418571428571428571428571428571428571428571428571",
+            "kpb": "0",
+            "kpj": "0",
+            "heGoods": "1000000000",
+            "heServices": "400000000",
+            "heCombined": "1400000000"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "nilai-seri",
+    "preferences": {
+      "preferensi_barang": "0.1",
+      "preferensi_jasa": "0.05"
+    },
+    "vendors": [
+      {
+        "name": "PT Seri Satu",
+        "values": {
+          "hpb": "700000000",
+          "hpj": "300000000",
+          "knb": "1000000",
+          "tkdn_barang": "0.4",
+          "tkdn_jasa": "0.35"
+        }
+      },
+      {
+        "name": "PT Lebih Mahal",
+        "values": {
+          "hpb": "700000000",
+          "hpj": "300000001",
+          "knb": "1000000",
+          "tkdn_barang": "0.4",
+          "tkdn_jasa": "0.35"
+        }
+      },
+      {
+        "name": "PT Seri Dua",
+        "values": {
+          "hpb": "700000000",
+          "hpj": "300000000",
+          "knb": "1000000",
+          "tkdn_barang": "0.4",
+          "tkdn_jasa": "0.35"
+        }
+      }
+    ],
+    "expected": {
+      "status": "COMPLETE",
+      "excluded": [],
+      "rows": [
+        {
+          "vendor": "PT Seri Dua",
+          "rank": 1,
+          "hea": "968917217.91721791721791721791721791721791721791721",
+          "display": "Rp968.917.218",
+          "calculation": {
+            "total": "1000000000",
+            "tkdnCombined": "0.385",
+            "kpb": "0.04",
+            "kpj": "0.0175",
+            "heGoods": "673076923.07692307692307692307692307692307692307692",
+            "heServices": "294840294.84029484029484029484029484029484029484029",
+            "heCombined": "967917217.91721791721791721791721791721791721791721"
+          }
+        },
+        {
+          "vendor": "PT Seri Satu",
+          "rank": 1,
+          "hea": "968917217.91721791721791721791721791721791721791721",
+          "display": "Rp968.917.218",
+          "calculation": {
+            "total": "1000000000",
+            "tkdnCombined": "0.385",
+            "kpb": "0.04",
+            "kpj": "0.0175",
+            "heGoods": "673076923.07692307692307692307692307692307692307692",
+            "heServices": "294840294.84029484029484029484029484029484029484029",
+            "heCombined": "967917217.91721791721791721791721791721791721791721"
+          }
+        },
+        {
+          "vendor": "PT Lebih Mahal",
+          "rank": 3,
+          "hea": "968917218.90001890001890001890001890001890001890002",
+          "display": "Rp968.917.219",
+          "calculation": {
+            "total": "1000000001",
+            "tkdnCombined": "0.384999999965000000034999999965000000034999999965",
+            "kpb": "0.04",
+            "kpj": "0.0175",
+            "heGoods": "673076923.07692307692307692307692307692307692307692",
+            "heServices": "294840295.8230958230958230958230958230958230958231",
+            "heCombined": "967917218.90001890001890001890001890001890001890002"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "vendor-tidak-valid",
+    "preferences": {
+      "preferensi_barang": "0.2",
+      "preferensi_jasa": "0.1"
+    },
+    "vendors": [
+      {
+        "name": "PT Lengkap",
+        "values": {
+          "hpb": "520000000",
+          "hpj": "180000000",
+          "knb": "2500000",
+          "tkdn_barang": "0.35",
+          "tkdn_jasa": "0.4"
+        }
+      },
+      {
+        "name": "PT Belum Dikonfirmasi",
+        "values": null
+      },
+      {
+        "name": "PT Juga Lengkap",
+        "values": {
+          "hpb": "505000000",
+          "hpj": "190000000",
+          "knb": "0",
+          "tkdn_barang": "0.3",
+          "tkdn_jasa": "0.31"
+        }
+      }
+    ],
+    "expected": {
+      "status": "PARTIAL",
+      "excluded": [
+        "PT Belum Dikonfirmasi"
+      ],
+      "rows": [
+        {
+          "vendor": "PT Juga Lengkap",
+          "rank": 1,
+          "hea": "660702194.24262943103416723093534395988507219588968",
+          "display": "Rp660.702.194",
+          "calculation": {
+            "total": "695000000",
+            "tkdnCombined": "0.30273381294964028776978417266187050359712230215827",
+            "kpb": "0.06",
+            "kpj": "0.031",
+            "heGoods": "476415094.33962264150943396226415094339622641509434",
+            "heServices": "184287099.90300678952473326867119301648884578079534",
+            "heCombined": "660702194.24262943103416723093534395988507219588968"
+          }
+        },
+        {
+          "vendor": "PT Lengkap",
+          "rank": 2,
+          "hea": "661558231.48813803019410496046010064701653486700215",
+          "display": "Rp661.558.231",
+          "calculation": {
+            "total": "700000000",
+            "tkdnCombined": "0.36285714285714285714285714285714285714285714285714",
+            "kpb": "0.07",
+            "kpj": "0.04",
+            "heGoods": "485981308.41121495327102803738317757009345794392523",
+            "heServices": "173076923.07692307692307692307692307692307692307692",
+            "heCombined": "659058231.48813803019410496046010064701653486700215"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "pembulatan-setengah",
+    "preferences": {
+      "preferensi_barang": "0.1",
+      "preferensi_jasa": "0.1"
+    },
+    "vendors": [
+      {
+        "name": "PT Setengah",
+        "values": {
+          "hpb": "1001",
+          "hpj": "0",
+          "knb": "0.5",
+          "tkdn_barang": "0.1",
+          "tkdn_jasa": "0"
+        }
+      },
+      {
+        "name": "PT Hampir Setengah",
+        "values": {
+          "hpb": "1001",
+          "hpj": "0",
+          "knb": "0.4999",
+          "tkdn_barang": "0.1",
+          "tkdn_jasa": "0"
+        }
+      }
+    ],
+    "expected": {
+      "status": "COMPLETE",
+      "excluded": [],
+      "rows": [
+        {
+          "vendor": "PT Hampir Setengah",
+          "rank": 1,
+          "hea": "1001.4999",
+          "display": "Rp1.001",
+          "calculation": {
+            "total": "1001",
+            "tkdnCombined": "0.1",
+            "kpb": "0",
+            "kpj": "0",
+            "heGoods": "1001",
+            "heServices": "0",
+            "heCombined": "1001"
+          }
+        },
+        {
+          "vendor": "PT Setengah",
+          "rank": 2,
+          "hea": "1001.5",
+          "display": "Rp1.002",
+          "calculation": {
+            "total": "1001",
+            "tkdnCombined": "0.1",
+            "kpb": "0",
+            "kpj": "0",
+            "heGoods": "1001",
+            "heServices": "0",
+            "heCombined": "1001"
+          }
+        }
+      ]
+    }
+  }
+]

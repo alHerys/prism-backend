@@ -68,6 +68,56 @@ class Review:
     confirmed_by: Actor | None
 
 
+def _actor_record(actor: Actor | None) -> dict | None:
+    if actor is None:
+        return None
+    return {"account_id": str(actor.account_id), "name": actor.name}
+
+
+def _amounts(total: CostLine | CostTotal) -> dict:
+    return {
+        "domestic": rules.text(total.domestic),
+        "foreign": rules.text(total.foreign),
+        "total": rules.text(total.total),
+    }
+
+
+def review_record(review: Review) -> dict:
+    """The review as JSON: what the API sends and what a Hasil Evaluasi freezes.
+    Figures are decimal text (TKDN a ratio), null while unread."""
+    values = review.values
+    table = values.table
+    return {
+        "revision": review.revision,
+        "status": review.status,
+        "values": {
+            f: None if (v := getattr(values, f)) is None else rules.text(v)
+            for f in rules.A5_FIGURES
+        },
+        "komponen_biaya": None
+        if table is None
+        else {
+            "goods": [{"name": x.name, **_amounts(x)} for x in table.goods],
+            "services": [{"name": x.name, **_amounts(x)} for x in table.services],
+            "printed": {
+                "goods": _amounts(table.printed_goods),
+                "services": _amounts(table.printed_services),
+                "combined": _amounts(table.printed_combined),
+                "offer_total": rules.text(table.printed_offer_total),
+            },
+        },
+        "warnings": [{"id": w.id, "message": w.message} for w in review.warnings],
+        "verified_issue_ids": list(review.verified_issue_ids),
+        "corrected_fields": list(review.corrected_fields),
+        "updated_at": review.updated_at.isoformat() if review.updated_at else None,
+        "updated_by": _actor_record(review.updated_by),
+        "confirmed_at": review.confirmed_at.isoformat()
+        if review.confirmed_at
+        else None,
+        "confirmed_by": _actor_record(review.confirmed_by),
+    }
+
+
 def _warnings(messages: list[str]) -> list[dict[str, str]]:
     """Issue ids are positions within one revision: a correction raises the
     revision, so an id never names a warning the Evaluator did not see."""
