@@ -1,16 +1,12 @@
 import hashlib
 import io
-import json
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 
 from app.core.config import Settings
 from app.main import create_app
-from app.modules.a5_intake.contracts import IntakeError
-from app.modules.a5_intake.gemini import GeminiA5Intelligence
 from app.modules.extraction.contracts import (
     ExtractionFailed,
     FormA5Candidate,
@@ -129,48 +125,3 @@ def test_invalid_upload_never_calls_provider(
         result = post(client, content)
     assert result.status_code == status
     assert fake.calls == 0
-
-
-def test_provider_http_boundary_and_schema():
-    def respond(request):
-        assert request.headers["x-goog-api-key"] == "synthetic-key"
-        assert "synthetic-key" not in str(request.url)
-        body = json.loads(request.content)
-        assert (
-            body["contents"][0]["parts"][0]["inlineData"]["mimeType"]
-            == "application/pdf"
-        )
-        assert body["generationConfig"]["responseJsonSchema"]["required"]
-        return httpx.Response(
-            200,
-            json={
-                "candidates": [
-                    {
-                        "finishReason": "STOP",
-                        "content": {"parts": [{"text": json.dumps(candidate())}]},
-                    }
-                ]
-            },
-        )
-
-    adapter = GeminiA5Intelligence(
-        "synthetic-key", "test-model", httpx.MockTransport(respond)
-    )
-    assert adapter.extract(pdf()).vendor_name == "PT Synthetic"
-
-
-@pytest.mark.parametrize(
-    "response",
-    [
-        httpx.Response(429, text="private details"),
-        httpx.Response(200, json={"candidates": []}),
-    ],
-)
-def test_provider_failure_is_sanitized(response):
-    adapter = GeminiA5Intelligence(
-        "synthetic-key", "test-model", httpx.MockTransport(lambda _: response)
-    )
-    with pytest.raises(IntakeError) as error:
-        adapter.extract(pdf())
-    assert error.value.code in ("PROVIDER_UNAVAILABLE", "INVALID_EXTRACTION")
-    assert "private details" not in str(error.value)

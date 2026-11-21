@@ -1,10 +1,12 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
+# Stable Gemini Flash with PDF input (see app.modules.extraction.providers.gemini).
+GEMINI_DEFAULT_MODEL = "gemini-3.8-flash"
 
 
 class Settings(BaseSettings):
@@ -14,11 +16,27 @@ class Settings(BaseSettings):
         env_prefix="PRISM_", env_file=".env", extra="ignore"
     )
 
-    # Explicit aliases keep provider configuration outside frontend/runtime contracts.
+    # Gemini, when it is the extraction provider. The older names GEMINI_API_KEY
+    # and DOCUMENT_AI_MODEL still work. A blank model means the stable default.
     gemini_api_key: SecretStr = Field(
-        default=SecretStr(""), validation_alias="GEMINI_API_KEY"
+        default=SecretStr(""),
+        validation_alias=AliasChoices("PRISM_GEMINI_API_KEY", "GEMINI_API_KEY"),
     )
-    document_ai_model: str = Field(default="", validation_alias="DOCUMENT_AI_MODEL")
+    gemini_model: str = Field(
+        default=GEMINI_DEFAULT_MODEL,
+        validation_alias=AliasChoices("PRISM_GEMINI_MODEL", "DOCUMENT_AI_MODEL"),
+    )
+    # "low" | "medium" | "high"; blank leaves the model's default.
+    gemini_thinking_level: str = "low"
+    gemini_attempt_seconds: float = Field(default=25, gt=0)
+    # The whole reading, retries included, before the local reader takes over.
+    # The drop area of the frontend gives up after 60 seconds.
+    gemini_deadline_seconds: float = Field(default=40, gt=0)
+    gemini_max_attempts: int = Field(default=3, ge=1, le=5)
+    gemini_concurrency: int = Field(default=4, ge=1)
+    # One reading per PDF (SHA-256), kept in this process's memory.
+    extraction_cache_entries: int = Field(default=256, ge=0)
+    extraction_cache_seconds: float = Field(default=8 * 3600, gt=0)
 
     # Form A5 extraction: one seam, the provider chosen here. "local" reads the
     # PDF text layer on this server without AI. "novita" and "gemini" send the
@@ -59,6 +77,11 @@ class Settings(BaseSettings):
 
     # /api/docs and /api/openapi.json, open without a session. Development only.
     api_docs_enabled: bool = False
+
+    @field_validator("gemini_model")
+    @classmethod
+    def default_model_when_blank(cls, model: str) -> str:
+        return model.strip() or GEMINI_DEFAULT_MODEL
 
     @field_validator("cors_origins")
     @classmethod

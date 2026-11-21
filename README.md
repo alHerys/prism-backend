@@ -5,8 +5,8 @@ same Docker image runs on a Mac (Docker Compose) and on hosting.
 
 ## Configure
 
-Every setting comes from environment variables prefixed with `PRISM_` (provider
-keys keep their own names). A local `.env` file in the working directory is read
+Every setting comes from environment variables prefixed with `PRISM_` (the older
+Gemini names are still read). A local `.env` file in the working directory is read
 too; environment variables take precedence. Copy the example and fill in a local
 PostgreSQL password; `.env` is never committed and the repository holds no
 secrets.
@@ -264,10 +264,53 @@ Extraction is one seam (`app.modules.extraction`) with three providers chosen by
   stay off (`PROVIDER_DISABLED`) unless `PRISM_EXTRACTION_EXTERNAL_ALLOWED=true`
   as well (DEC-021). Novita has its place and settings (`PRISM_NOVITA_URL`,
   `PRISM_NOVITA_MODEL`) but no translator yet, so it fails closed without a
-  network call. Gemini uses `GEMINI_API_KEY` and `DOCUMENT_AI_MODEL`.
+  network call.
 
-Logs carry only the provider name and a failure code, never document text or
-figures. The older `/api/documents/procurements/...` routes below keep their
+Gemini (`app/modules/extraction/providers/gemini.py`) reads the five figures,
+the vendor name and the Komponen Biaya table. The model only copies each
+printed cell as text with its page; code turns `1.026.000.000`,
+`1,026,000,000`, `52.00%` or `34,50%` into decimal text with `Decimal` (a lone
+`-` is zero, a percent becomes a ratio) and checks every part on its own. A
+figure that is not one clear number keeps its quote without a value, with a
+warning; a table that is not shaped like Form A5 (a cell unread, no lines) is
+dropped with "Tabel Komponen Biaya belum dapat dibaca; periksa Form A5." and the
+five figures stay. Each attempt has 25 seconds and the whole reading 40 (the
+drop area of the frontend gives up after 60); `429`, `408`, `5xx` and network
+errors are retried up to three attempts with a growing pause, honouring
+`Retry-After`; other refusals are not retried. At most four readings go to
+Gemini at once. When Gemini still fails or answers with nothing usable, the
+local reader reads the same PDF, and the stored extraction names the provider
+that produced the candidate (`gemini` or `local`). Only when both fail is the
+extraction `FAILED`; the upload stands either way.
+
+| Setting | Purpose |
+| --- | --- |
+| `PRISM_EXTRACTION_PROVIDER=gemini`, `PRISM_EXTRACTION_EXTERNAL_ALLOWED=true` | Both are needed before any PDF goes to Gemini |
+| `PRISM_GEMINI_API_KEY` | Gemini API key (old name `GEMINI_API_KEY` still read); without it nothing is sent and the local reader reads |
+| `PRISM_GEMINI_MODEL` | Default `gemini-3.8-flash` (stable; blank means the default; old name `DOCUMENT_AI_MODEL`) |
+| `PRISM_GEMINI_THINKING_LEVEL` | `low` (default), `medium`, `high`; blank leaves the model's default |
+| `PRISM_GEMINI_ATTEMPT_SECONDS`, `PRISM_GEMINI_DEADLINE_SECONDS`, `PRISM_GEMINI_MAX_ATTEMPTS`, `PRISM_GEMINI_CONCURRENCY` | 25, 40, 3, 4 |
+| `PRISM_EXTRACTION_CACHE_ENTRIES`, `PRISM_EXTRACTION_CACHE_SECONDS` | 256 readings, 8 hours |
+
+One reading per file: the extraction seam keeps each result in the process's
+memory by the PDF's SHA-256 (bounded by the two cache settings), and a request
+for a PDF already being read waits for that reading. The drop area
+(`POST /api/form-a5/extractions`) and the upload that follows therefore get the
+same candidate, and the review accepts the table the Evaluator saw. Failed
+readings are kept too, so both paths agree; a restart clears the memory. The
+image runs one uvicorn process; with more processes or replicas each reads once
+on its own and the two paths may disagree again.
+
+To read the synthetic Form A5 PDFs of the frontend through Gemini and compare
+with their fixture values (needs `PRISM_GEMINI_API_KEY` in `.env`; sends only
+those public synthetic files):
+
+```sh
+.venv/bin/python -m scripts.check_gemini_form_a5 ../../frontend/public/files
+```
+
+Logs carry only the provider name, a failure code and HTTP status, never the
+key, document text or figures. The older `/api/documents/procurements/...` routes below keep their
 in-memory documents for the older HEA and Harga Timpang routes and are not used
 by the frontend.
 

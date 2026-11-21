@@ -37,8 +37,7 @@ from app.modules.documents.infrastructure.original_files import build_original_f
 from app.modules.documents.infrastructure.storage import LocalSourceStorage
 from app.modules.documents.infrastructure.validation import StructuralContentValidator
 from app.modules.extraction.contracts import FormA5Provider
-from app.modules.extraction.selection import select_provider
-from app.modules.extraction.service import FormA5Extraction
+from app.modules.extraction.selection import build_extraction
 from app.modules.hea.api.errors import install_error_handlers
 from app.modules.hea.api.router import router as hea_router
 from app.modules.hea.api.stored_router import router as stored_hea_router
@@ -140,8 +139,8 @@ def create_app(
     # Documents of real Pengadaan: PostgreSQL rows, permanent original files,
     # and one extraction seam whose provider the server settings choose.
     application.state.original_files = original_files or build_original_files(settings)
-    application.state.form_a5_extraction = FormA5Extraction(
-        form_a5_provider or select_provider(settings, local_reader)
+    application.state.form_a5_extraction = build_extraction(
+        settings, local_reader, form_a5_provider
     )
 
     @application.exception_handler(DocumentError)

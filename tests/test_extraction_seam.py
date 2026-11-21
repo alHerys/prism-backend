@@ -13,6 +13,7 @@ from app.modules.extraction.contracts import (
     ProviderOutput,
 )
 from app.modules.extraction.providers.disabled import DisabledProvider
+from app.modules.extraction.providers.fallback import WithFallback
 from app.modules.extraction.providers.gemini import GeminiProvider
 from app.modules.extraction.providers.local import LocalReaderProvider, translate
 from app.modules.extraction.providers.novita import NovitaProvider
@@ -92,7 +93,8 @@ def test_allowed_external_providers_are_built_from_settings():
         ),
         reader,
     )
-    assert isinstance(gemini, GeminiProvider)
+    assert isinstance(gemini, WithFallback)
+    assert isinstance(gemini.primary, GeminiProvider)
     assert isinstance(novita, NovitaProvider)
 
 
@@ -107,6 +109,7 @@ def test_novita_fails_closed_until_its_translator_exists():
 
 
 def test_gemini_without_key_fails_closed_without_a_network_call():
+    # The local reader gets its turn; on this non-PDF it fails too.
     provider = select_provider(
         settings(extraction_provider="gemini", extraction_external_allowed=True),
         LocalTextFormA5Extractor(),
