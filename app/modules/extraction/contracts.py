@@ -118,6 +118,9 @@ class ProviderOutput(BaseModel):
     model_config = ConfigDict(frozen=True)
     candidate: FormA5Candidate
     warnings: tuple[str, ...] = ()
+    # Set when the candidate came from another provider than the one selected
+    # (a fallback); the stored result names the provider that read it.
+    provider: str | None = None
 
 
 class ExtractionFailed(Exception):
