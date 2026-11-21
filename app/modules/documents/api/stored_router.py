@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Header, Query, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from app.core.database import SessionDep
@@ -18,9 +18,11 @@ from app.core.errors import ErrorResponse
 from app.modules.accounts.api.guard import CurrentAccount
 from app.modules.extraction.service import FormA5Extraction
 
+from ..application import review as review_service
 from ..application import stored
 from ..application.ports import OriginalFiles
 from ..contracts import DocumentError, DocumentRole
+from ..domain.form_a5_review import A5_FIGURES, text
 from ..infrastructure.validation import (
     PDF_MIME,
     StructuralContentValidator,
@@ -51,6 +53,63 @@ class ExtractionOut(BaseModel):
     created_at: str
 
 
+class WarningOut(BaseModel):
+    id: str
+    message: str
+
+
+class CostLineOut(BaseModel):
+    name: str
+    domestic: str
+    foreign: str
+    total: str
+
+
+class CostTotalOut(BaseModel):
+    domestic: str
+    foreign: str
+    total: str
+
+
+class PrintedCostsOut(BaseModel):
+    goods: CostTotalOut
+    services: CostTotalOut
+    combined: CostTotalOut
+    offer_total: str
+
+
+class CostComponentsOut(BaseModel):
+    goods: list[CostLineOut]
+    services: list[CostLineOut]
+    printed: PrintedCostsOut
+
+
+class FiguresOut(BaseModel):
+    hpb: str | None
+    hpj: str | None
+    knb: str | None
+    tkdn_barang: str | None
+    tkdn_jasa: str | None
+
+
+class ReviewOut(BaseModel):
+    """The Evaluator's figures. TKDN is a ratio 0–1; amounts are decimal text.
+    `komponen_biaya` holds the source figures and printed totals; with it, HPB
+    and HPJ are its computed sub jumlah."""
+
+    revision: int
+    status: Literal["REVIEW_REQUIRED", "CONFIRMED"]
+    values: FiguresOut
+    komponen_biaya: CostComponentsOut | None
+    warnings: list[WarningOut]
+    verified_issue_ids: list[str]
+    corrected_fields: list[str]
+    updated_at: str | None
+    updated_by: ActorOut | None
+    confirmed_at: str | None
+    confirmed_by: ActorOut | None
+
+
 class DocumentOut(BaseModel):
     id: str
     procurement_id: str
@@ -65,10 +124,60 @@ class DocumentOut(BaseModel):
     superseded_by: str | None
     removed_at: str | None
     extraction: ExtractionOut | None
+    # Form A5 only.
+    review: ReviewOut | None
 
 
 class DocumentList(BaseModel):
     items: list[DocumentOut]
+
+
+def _actor(actor) -> dict | None:
+    if actor is None:
+        return None
+    return {"account_id": str(actor.account_id), "name": actor.name}
+
+
+def _amounts(total) -> dict:
+    return {
+        "domestic": text(total.domestic),
+        "foreign": text(total.foreign),
+        "total": text(total.total),
+    }
+
+
+def review_json(review: review_service.Review) -> dict:
+    values = review.values
+    table = values.table
+    return {
+        "revision": review.revision,
+        "status": review.status,
+        "values": {
+            f: None if (v := getattr(values, f)) is None else text(v)
+            for f in A5_FIGURES
+        },
+        "komponen_biaya": None
+        if table is None
+        else {
+            "goods": [{"name": x.name, **_amounts(x)} for x in table.goods],
+            "services": [{"name": x.name, **_amounts(x)} for x in table.services],
+            "printed": {
+                "goods": _amounts(table.printed_goods),
+                "services": _amounts(table.printed_services),
+                "combined": _amounts(table.printed_combined),
+                "offer_total": text(table.printed_offer_total),
+            },
+        },
+        "warnings": [{"id": w.id, "message": w.message} for w in review.warnings],
+        "verified_issue_ids": list(review.verified_issue_ids),
+        "corrected_fields": list(review.corrected_fields),
+        "updated_at": review.updated_at.isoformat() if review.updated_at else None,
+        "updated_by": _actor(review.updated_by),
+        "confirmed_at": review.confirmed_at.isoformat()
+        if review.confirmed_at
+        else None,
+        "confirmed_by": _actor(review.confirmed_by),
+    }
 
 
 def document_json(document: stored.StoredDocument) -> dict:
@@ -101,6 +210,7 @@ def document_json(document: stored.StoredDocument) -> dict:
             "failure_code": extraction.failure_code,
             "created_at": extraction.created_at.isoformat(),
         },
+        "review": review_json(document.review) if document.review else None,
     }
 
 
@@ -223,3 +333,141 @@ def download_original(
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+# --- review, confirmation and removal ----------------------------------------
+
+Revision = Annotated[int, Field(strict=True, ge=1)]
+
+
+class CostLineIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: Annotated[str, Field(max_length=200)]
+    domestic: Annotated[str, Field(max_length=80)]
+    foreign: Annotated[str, Field(max_length=80)]
+    total: Annotated[str, Field(max_length=80)]
+
+
+class CostTotalIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    domestic: Annotated[str, Field(max_length=80)]
+    foreign: Annotated[str, Field(max_length=80)]
+    total: Annotated[str, Field(max_length=80)]
+
+
+class PrintedCostsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    goods: CostTotalIn
+    services: CostTotalIn
+    combined: CostTotalIn
+    offer_total: Annotated[str, Field(max_length=80)]
+
+
+class CostComponentsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    goods: Annotated[list[CostLineIn], Field(max_length=200)]
+    services: Annotated[list[CostLineIn], Field(max_length=200)]
+    printed: PrintedCostsIn
+
+
+class FiguresIn(BaseModel):
+    """Decimal text; TKDN as a ratio 0–1. Checked by the review rules."""
+
+    model_config = ConfigDict(extra="forbid")
+    hpb: Annotated[str, Field(max_length=80)]
+    hpj: Annotated[str, Field(max_length=80)]
+    knb: Annotated[str, Field(max_length=80)]
+    tkdn_barang: Annotated[str, Field(max_length=80)]
+    tkdn_jasa: Annotated[str, Field(max_length=80)]
+
+
+class SaveReviewIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: Revision
+    values: FiguresIn
+    # Only for a Form A5 whose candidate printed the table.
+    komponen_biaya: CostComponentsIn | None = None
+
+
+class ConfirmReviewIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: Revision
+    verified_issue_ids: Annotated[list[str], Field(max_length=1000)]
+
+
+DOCUMENT = "/procurements/{procurement_id}/documents/{document_id}"
+
+
+@router.get(DOCUMENT, response_model=DocumentOut)
+def read_document(
+    procurement_id: uuid.UUID, document_id: uuid.UUID, db: SessionDep
+) -> dict:
+    return document_json(stored.get_document(db, procurement_id, document_id))
+
+
+@router.get(DOCUMENT + "/review", response_model=ReviewOut)
+def read_review(
+    procurement_id: uuid.UUID, document_id: uuid.UUID, db: SessionDep
+) -> dict:
+    return review_json(review_service.get_review(db, procurement_id, document_id))
+
+
+@router.put(DOCUMENT + "/review", response_model=DocumentOut)
+def save_review(
+    procurement_id: uuid.UUID,
+    document_id: uuid.UUID,
+    body: SaveReviewIn,
+    db: SessionDep,
+    account: CurrentAccount,
+) -> dict:
+    """Saves corrected figures. A change raises the revision and undoes a
+    confirmation; the same figures change nothing."""
+    review_service.save_review(
+        db,
+        account,
+        procurement_id,
+        document_id,
+        review_service.Correction(
+            expected_revision=body.expected_revision,
+            values=body.values.model_dump(),
+            komponen_biaya=body.komponen_biaya.model_dump()
+            if body.komponen_biaya is not None
+            else None,
+        ),
+    )
+    return document_json(stored.get_document(db, procurement_id, document_id))
+
+
+@router.post(DOCUMENT + "/review/confirmation", response_model=DocumentOut)
+def confirm_review(
+    procurement_id: uuid.UUID,
+    document_id: uuid.UUID,
+    body: ConfirmReviewIn,
+    db: SessionDep,
+    account: CurrentAccount,
+) -> dict:
+    """Confirms the figures of this revision; every warning must be verified."""
+    review_service.confirm_review(
+        db,
+        account,
+        procurement_id,
+        document_id,
+        body.expected_revision,
+        body.verified_issue_ids,
+    )
+    return document_json(stored.get_document(db, procurement_id, document_id))
+
+
+@router.delete(DOCUMENT, response_model=DocumentOut)
+def remove_document(
+    procurement_id: uuid.UUID,
+    document_id: uuid.UUID,
+    expected_revision: Annotated[int, Query(ge=1)],
+    db: SessionDep,
+    account: CurrentAccount,
+) -> dict:
+    """Marks the document removed; the file and its review stay readable."""
+    review_service.remove_document(
+        db, account, procurement_id, document_id, expected_revision
+    )
+    return document_json(stored.get_document(db, procurement_id, document_id))

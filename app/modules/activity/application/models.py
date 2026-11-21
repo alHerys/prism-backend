@@ -8,7 +8,9 @@ from typing import Literal
 ActivityModule = Literal["PROCUREMENT", "HEA", "PRICE_DEVIATION", "BANK"]
 # Kinds of event. Later modules add theirs here (UPLOADED, CORRECTED,
 # CONFIRMED, EVALUATED, EXPORTED, ...); the table needs no migration for it.
-ActivityType = Literal["CREATED", "VENDOR_ADDED", "UPLOADED"]
+ActivityType = Literal[
+    "CREATED", "VENDOR_ADDED", "UPLOADED", "CORRECTED", "CONFIRMED", "REMOVED"
+]
 
 
 @dataclass(frozen=True)

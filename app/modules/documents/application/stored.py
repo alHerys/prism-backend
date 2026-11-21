@@ -23,6 +23,7 @@ from app.modules.procurement.application import service as procurement
 from ..contracts import DocumentError, DocumentRole
 from ..infrastructure.original_files import original_key
 from ..infrastructure.tables import DocumentRow, ExtractionCandidateRow
+from . import review as reviews
 from .ports import OriginalFiles, StorageUnavailable
 
 
@@ -57,6 +58,8 @@ class StoredDocument:
     superseded_by: uuid.UUID | None
     removed_at: datetime | None
     extraction: Extraction | None
+    # Form A5 only; None where the caller does not need it.
+    review: reviews.Review | None = None
 
 
 @dataclass(frozen=True)
@@ -86,7 +89,9 @@ def _extraction(row: ExtractionCandidateRow | None) -> Extraction | None:
 
 
 def _document(
-    row: DocumentRow, extraction: ExtractionCandidateRow | None
+    row: DocumentRow,
+    extraction: ExtractionCandidateRow | None,
+    review: reviews.Review | None = None,
 ) -> StoredDocument:
     return StoredDocument(
         id=row.id,
@@ -102,6 +107,7 @@ def _document(
         superseded_by=row.superseded_by_id,
         removed_at=row.removed_at,
         extraction=_extraction(extraction),
+        review=review,
     )
 
 
@@ -186,6 +192,7 @@ def upload(
     )
     db.add(candidate)
     db.flush()
+    reviews.create_review(db, account, document_id, candidate)
     summary = (
         f"{upload.filename} menggantikan {current.original_filename}"
         if current is not None
@@ -204,7 +211,7 @@ def upload(
     )
     db.refresh(row)
     db.refresh(candidate)
-    return _document(row, candidate)
+    return _document(row, candidate, reviews.reviews_of(db, [row.id])[row.id])
 
 
 def list_documents(
@@ -225,7 +232,34 @@ def list_documents(
             .order_by(ExtractionCandidateRow.created_at, ExtractionCandidateRow.id)
         ):
             latest[candidate.document_id] = candidate
-    return [_document(row, latest.get(row.id)) for row in rows]
+    found = reviews.reviews_of(
+        db, [r.id for r in rows if r.role == DocumentRole.FORM_A5]
+    )
+    return [_document(row, latest.get(row.id), found.get(row.id)) for row in rows]
+
+
+def get_document(
+    db: Session, procurement_id: uuid.UUID, document_id: uuid.UUID
+) -> StoredDocument:
+    """One document with its latest candidate and its review."""
+    procurement.require_procurement(db, procurement_id)
+    row = db.get(DocumentRow, document_id)
+    if row is None or row.procurement_id != procurement_id:
+        raise DocumentError("RESOURCE_NOT_FOUND", 404)
+    candidate = db.scalar(
+        select(ExtractionCandidateRow)
+        .where(ExtractionCandidateRow.document_id == document_id)
+        .order_by(
+            ExtractionCandidateRow.created_at.desc(), ExtractionCandidateRow.id.desc()
+        )
+        .limit(1)
+    )
+    review = (
+        reviews.reviews_of(db, [row.id])[row.id]
+        if row.role == DocumentRole.FORM_A5
+        else None
+    )
+    return _document(row, candidate, review)
 
 
 def read_original(

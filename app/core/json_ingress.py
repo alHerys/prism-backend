@@ -23,6 +23,11 @@ def is_pd_json_command(scope):
 PROCUREMENT_COMMANDS = (
     ("POST", re.compile(r"^/api/procurements$")),
     ("POST", re.compile(r"^/api/procurements/[^/]+/vendors$")),
+    ("PUT", re.compile(r"^/api/procurements/[^/]+/documents/[^/]+/review$")),
+    (
+        "POST",
+        re.compile(r"^/api/procurements/[^/]+/documents/[^/]+/review/confirmation$"),
+    ),
 )
 
 HEA_COMMANDS = (

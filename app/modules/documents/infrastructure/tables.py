@@ -7,6 +7,7 @@ computed from a document can therefore always be traced back to it.
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -15,6 +16,8 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
+    Numeric,
     String,
     Uuid,
     func,
@@ -115,3 +118,132 @@ class ExtractionCandidateRow(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.clock_timestamp()
     )
+
+
+REVIEW_STATUSES = ("REVIEW_REQUIRED", "CONFIRMED")
+COST_SECTIONS = ("GOODS", "SERVICES")
+COST_LEVELS = ("GOODS", "SERVICES", "COMBINED")
+
+
+class FormA5ReviewRow(Base):
+    """The Evaluator's figures for one Form A5. Corrections and confirmation
+    change this row and raise `revision`; the candidate it started from stays
+    as read in `extraction_candidates`.
+
+    The five figures are NULL until read or typed. TKDN is a ratio 0–1. With a
+    Komponen Biaya table, `hpb` and `hpj` are its computed sub jumlah (DEC-023).
+    """
+
+    __tablename__ = "form_a5_reviews"
+    __table_args__ = (
+        CheckConstraint("revision >= 1", name="revision"),
+        CheckConstraint(
+            "status IN (" + ", ".join(f"'{s}'" for s in REVIEW_STATUSES) + ")",
+            name="status",
+        ),
+        CheckConstraint(
+            "hpb >= 0 AND hpj >= 0 AND knb >= 0 AND printed_offer_total >= 0",
+            name="nonnegative",
+        ),
+        CheckConstraint(
+            "tkdn_barang BETWEEN 0 AND 1 AND tkdn_jasa BETWEEN 0 AND 1", name="tkdn"
+        ),
+        # A confirmed review has every figure and who confirmed it.
+        CheckConstraint(
+            "status <> 'CONFIRMED' OR (hpb IS NOT NULL AND hpj IS NOT NULL AND "
+            "knb IS NOT NULL AND tkdn_barang IS NOT NULL AND tkdn_jasa IS NOT NULL "
+            "AND confirmed_at IS NOT NULL AND confirmed_by_account_id IS NOT NULL)",
+            name="confirmed",
+        ),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("documents.id", ondelete="RESTRICT"), primary_key=True
+    )
+    # The extraction run the review started from.
+    candidate_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("extraction_candidates.id", ondelete="RESTRICT")
+    )
+    revision: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16))
+    hpb: Mapped[Decimal | None] = mapped_column(Numeric)
+    hpj: Mapped[Decimal | None] = mapped_column(Numeric)
+    knb: Mapped[Decimal | None] = mapped_column(Numeric)
+    tkdn_barang: Mapped[Decimal | None] = mapped_column(Numeric)
+    tkdn_jasa: Mapped[Decimal | None] = mapped_column(Numeric)
+    # Jumlah Nilai Penawaran as printed; NULL when there is no table.
+    printed_offer_total: Mapped[Decimal | None] = mapped_column(Numeric)
+    # [{id, message}] for these figures; recomputed on each correction.
+    warnings: Mapped[list[dict[str, str]]] = mapped_column(
+        JSONB, default=list, server_default="[]"
+    )
+    verified_issue_ids: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default="[]"
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )
+    updated_by_account_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("accounts.id", ondelete="RESTRICT")
+    )
+    updated_by_name: Mapped[str] = mapped_column(String(200))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    confirmed_by_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("accounts.id", ondelete="RESTRICT")
+    )
+    confirmed_by_name: Mapped[str | None] = mapped_column(String(200))
+
+
+class FormA5CostLineRow(Base):
+    """One Barang or Jasa line of the reviewed Komponen Biaya table."""
+
+    __tablename__ = "form_a5_cost_lines"
+    __table_args__ = (
+        CheckConstraint(
+            "section IN (" + ", ".join(f"'{s}'" for s in COST_SECTIONS) + ")",
+            name="section",
+        ),
+        CheckConstraint("position >= 0", name="position"),
+        CheckConstraint(
+            "domestic >= 0 AND foreign_cost >= 0 AND printed_total >= 0",
+            name="nonnegative",
+        ),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("form_a5_reviews.document_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    section: Mapped[str] = mapped_column(String(16), primary_key=True)
+    position: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    # Biaya Dalam Negeri and Biaya Luar Negeri: source figures.
+    domestic: Mapped[Decimal] = mapped_column(Numeric)
+    foreign_cost: Mapped[Decimal] = mapped_column(Numeric)
+    # Biaya Total as printed; the computed one is domestic + foreign_cost.
+    printed_total: Mapped[Decimal] = mapped_column(Numeric)
+
+
+class FormA5CostTotalRow(Base):
+    """A printed total of the reviewed table: sub jumlah Barang, sub jumlah Jasa,
+    or jumlah barang dan jasa. Kept for comparison only."""
+
+    __tablename__ = "form_a5_cost_totals"
+    __table_args__ = (
+        CheckConstraint(
+            "level IN (" + ", ".join(f"'{s}'" for s in COST_LEVELS) + ")",
+            name="level",
+        ),
+        CheckConstraint(
+            "domestic >= 0 AND foreign_cost >= 0 AND total >= 0", name="nonnegative"
+        ),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("form_a5_reviews.document_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    level: Mapped[str] = mapped_column(String(16), primary_key=True)
+    domestic: Mapped[Decimal] = mapped_column(Numeric)
+    foreign_cost: Mapped[Decimal] = mapped_column(Numeric)
+    total: Mapped[Decimal] = mapped_column(Numeric)

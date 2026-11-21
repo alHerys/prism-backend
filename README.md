@@ -175,6 +175,36 @@ PROCUREMENT_NOT_FOUND`, `404 VENDOR_NOT_FOUND`). Each upload records an
 Aktivitas `UPLOADED` with its actor. Only `FORM_A5` is accepted on this route
 for now; OE and Rincian Penawaran follow with their module.
 
+### Review, confirmation and removal of a Form A5
+
+The Evaluator's figures live in `form_a5_reviews` (five `NUMERIC` figures,
+revision, status, warnings, who confirmed) with the Komponen Biaya table in
+`form_a5_cost_lines` and `form_a5_cost_totals`. The candidate stays as read.
+
+| Route | Answer |
+| --- | --- |
+| `GET /api/procurements/{id}/documents/{document_id}` | The document with its `review` |
+| `GET /api/procurements/{id}/documents/{document_id}/review` | The review alone |
+| `PUT /api/procurements/{id}/documents/{document_id}/review` `{expected_revision, values: {hpb, hpj, knb, tkdn_barang, tkdn_jasa}, komponen_biaya?}` | The document; a change raises the revision and undoes a confirmation |
+| `POST /api/procurements/{id}/documents/{document_id}/review/confirmation` `{expected_revision, verified_issue_ids}` | The document, confirmed |
+| `DELETE /api/procurements/{id}/documents/{document_id}?expected_revision=…` | The document, marked removed; file and review kept |
+
+Every document of role `FORM_A5` carries `review: {revision, status:
+REVIEW_REQUIRED|CONFIRMED, values, komponen_biaya, warnings: [{id, message}],
+verified_issue_ids, corrected_fields, updated_at, updated_by, confirmed_at,
+confirmed_by}`. Figures are decimal text, TKDN a ratio 0–1, null while neither
+read nor typed. A review starts at revision 1 from the candidate. The rules are
+the frontend's: with a table, HPB and HPJ are its computed sub jumlah and only
+Biaya Dalam Negeri and Biaya Luar Negeri can change (`422 PRINTED_TABLE`); a
+printed total more than Rp5 off the computed one is a warning (DEC-023); a table
+with an unread figure is not used and gives a warning. Confirming needs every
+figure (`422 REVIEW_VALUES_REQUIRED`) and every warning id of that revision
+(`422 REVIEW_VERIFICATION_REQUIRED`, `422 REVIEW_ACKNOWLEDGEMENT_INVALID`). A
+command on an old revision answers `409 STALE_REVISION`; on a removed or replaced
+document `409 DOCUMENT_REMOVED` / `409 DOCUMENT_REPLACED`. Each change records an
+Aktivitas `CORRECTED`, `CONFIRMED` or `REMOVED` with its actor in the same
+transaction.
+
 Original files are written under a generated key
 (`documents/<uuid>/original.pdf`), never under the user's filename, and are never
 replaced or deleted by the application: a replaced or removed document is only
