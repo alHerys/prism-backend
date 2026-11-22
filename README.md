@@ -23,6 +23,7 @@ cp .env.example .env
 | `PRISM_SESSION_COOKIE_*`, `PRISM_SESSION_TTL_HOURS` | Session cookie name, `Secure` flag (on by default), SameSite, lifetime (8 hours) |
 | `PRISM_SIGN_IN_ATTEMPT_LIMIT`, `PRISM_SIGN_IN_LOCKOUT_MINUTES` | Failed sign ins on one identifier before it is locked (5), and for how long (15 minutes) |
 | `PRISM_API_DOCS_ENABLED` | `true` serves `/api/docs` and `/api/openapi.json` without a session; development only, off by default |
+| `PRISM_DRIVE_SERVICE_ACCOUNT_JSON`, `PRISM_DRIVE_SERVICE_ACCOUNT_FILE` | Folder Pengadaan: the Google service account key, as its JSON text (hosting) or the path of a key file outside the repo (local). Without one, every folder check fails at once and Drive is never called |
 | `PRISM_LOG_LEVEL` | Application log level |
 | `PRISM_TEST_DATABASE_URL` | Test database; its name must end in `_test` |
 
@@ -218,7 +219,7 @@ volume, Harga Satuan and Jumlah Harga, in `spreadsheet_rows`.
 
 | Route | Answer |
 | --- | --- |
-| `POST /api/procurements/{id}/spreadsheets` `{role: OE\|VENDOR_BID, vendor_id?, replaces?: {document_id, expected_revision}, filename, content (base64 XLSX), sheet}` | `201`, the document with `spreadsheet` |
+| `POST /api/procurements/{id}/spreadsheets` `{role: OE\|VENDOR_BID, vendor_id?, replaces?: {document_id, expected_revision}, filename, content (base64 XLSX) or drive_file: {id, sha256}, sheet}` | `201`, the document with `spreadsheet` |
 | `GET /api/procurements/{id}/documents/{document_id}/spreadsheet` | The review with `candidate` (as read), `reviewed` (null until confirmed) and `edits` |
 | `POST /api/procurements/{id}/documents/{document_id}/spreadsheet/confirmation` `{expected_revision, edits: [{row_id, field, value}], acknowledged}` | The document, confirmed |
 | `DELETE /api/procurements/{id}/documents/{document_id}?expected_revision=…` | The document, marked removed; file and table kept |
@@ -313,6 +314,72 @@ Logs carry only the provider name, a failure code and HTTP status, never the
 key, document text or figures. The older `/api/documents/procurements/...` routes below keep their
 in-memory documents for the older HEA and Harga Timpang routes and are not used
 by the frontend.
+
+## Folder Pengadaan (Google Drive)
+
+data-contracts §19 and DEC-025. PRISM reads one Drive folder with a Google
+service account, scope `drive.readonly`: the folder is shared with the service
+account's address, or as "Anyone with the link" (a `resourcekey` in the link is
+used). Nothing on Drive is ever changed. `google-auth` only signs the token
+request; Drive API v3 calls go through httpx (`app/modules/drive/`). Only the
+folder's own files are read; a subfolder is listed as `SUBFOLDER` and never
+opened.
+
+| Route | Answer |
+| --- | --- |
+| `POST /api/procurements/{id}/drive/checks` `{link, since_take_id?}` | `202`, the check (below) |
+| `GET /api/procurements/{id}/drive/checks/{check_id}` | `{status: RUNNING, check_id, progress: {read, total}}` while it runs, then the FolderCheck (`READY`) or `{status: FAILED, error_code}` |
+| `DELETE /api/procurements/{id}/drive/checks/{check_id}` | `204`; Batal: the check stops, nothing of it can be taken |
+| `POST /api/drive/takes` `{check_id, oe_file_id?}` | `201 {batch_id}`: Ambil berkas, all or nothing |
+| `GET /api/drive` | `{links, batches}`: the folder linked to each Pengadaan and every review batch with the status of its files (`READY`, `DONE`, `SKIPPED`) |
+| `POST /api/drive/batches/{batch_id}/items/{file_id}/skip` | `204`; Lewati dokumen, for a Form A5 |
+| `DELETE /api/procurements/{id}/drive/link` | `204`; Ganti link |
+| `GET /api/drive/files/{id}/content` | The bytes PRISM kept (`source_url`), checked against size and SHA-256 |
+
+A check runs as a task of the server process that received it (no queue); its
+progress and answer are written to PostgreSQL, so a check whose process stopped
+reads as `CHECK_INTERRUPTED` after five minutes. Every Drive failure becomes a
+contract code: no access → `FOLDER_NOT_ACCESSIBLE`, a file link →
+`FILE_NOT_FOLDER`, trash → `FOLDER_TRASHED`, a folder that cannot be listed →
+`CONTENT_NOT_LISTABLE`, a Workspace policy → `ADMIN_RESTRICTED`, no items →
+`FOLDER_EMPTY`, 429/5xx/rate limits after three tries → `DRIVE_BUSY`, and no key,
+a refused key, a lost connection or the 10-minute limit → `CHECK_INTERRUPTED`.
+Per file: another format → `UNSUPPORTED_FORMAT`, over 10 MiB (export included) →
+`TOO_LARGE`, a damaged, locked or macro file → `UNREADABLE`, a download Drive
+refuses → `NOT_DOWNLOADABLE`, a shortcut whose target is gone →
+`BROKEN_SHORTCUT`, the same bytes as an earlier file → `DUPLICATE`, readable but
+not an input → `NOT_INPUT`, a new version while reading → `CHANGED_WHILE_READING`.
+Google Sheets are exported to XLSX.
+
+Roles and Vendor names are candidates (`app/modules/drive/domain/guess.py`): a
+PDF is a Form A5 when the Form A5 extraction seam reads one from it or its name
+says "A5"; a workbook is a Rincian Penawaran when its name says "penawaran" or
+"rincian", else an OE when it says "OE" or "owner estimate". A Form A5's Vendor
+is the name read from it; otherwise, and for a Rincian Penawaran, the file name
+without those words, spelled as a known Vendor when it matches one apart from a
+leading PT/CV. Every PDF of the folder goes through the extraction seam.
+
+Ambil berkas takes exactly the files the preview shows as taken (the frontend's
+`folderPreview`): one review batch per Pengadaan at a time (`409
+DRIVE_BATCH_OPEN`), one pengambilan per check (`409 DRIVE_CHECK_TAKEN`). Its
+documents are saved through the document routes: the Form A5 as an upload of
+its bytes, the OE and Rincian Penawaran naming the stored file (`drive_file`,
+whose SHA-256 must be the bytes the browser read, else `409
+DRIVE_FILE_MISMATCH`). A new document of the same role and bytes marks its batch
+file; the file is done once that document is confirmed.
+
+The frontend's `npm run test:server` checks a folder against a pretend Drive
+(`tests/drive_fake.py`) with this local stack only; the image never contains
+`tests/`:
+
+```sh
+docker compose -f compose.yaml -f compose.drive-test.yaml up -d --build
+```
+
+To try real Drive: put the key's path in `.env` as
+`PRISM_DRIVE_SERVICE_ACCOUNT_FILE=/path/outside/the/repo/key.json`, share a folder
+of synthetic files with the service account's address, start the stack, and
+check the folder's link from a Pengadaan.
 
 ## Preferensi and Hasil Evaluasi HEA
 

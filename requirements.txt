@@ -9,8 +9,10 @@ boto3==1.44.9
 botocore==1.44.9
 cffi==2.1.1
 click==8.5.0
+cryptography==50.0.2
 defusedxml==0.7.1
 fastapi==0.142.2
+google-auth==2.62.2
 h11==0.16.0
 httpx==0.28.1
 idna==3.20
@@ -20,6 +22,8 @@ MarkupSafe==3.0.4
 opentelemetry-api==1.45.0
 psycopg==3.3.9
 psycopg-binary==3.3.9
+pyasn1==0.6.5
+pyasn1_modules==0.4.2
 pycparser==3.12
 pydantic==2.13.5
 pydantic-core==2.46.5

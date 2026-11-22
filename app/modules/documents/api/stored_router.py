@@ -16,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from app.core.database import SessionDep
 from app.core.errors import ErrorResponse
 from app.modules.accounts.api.guard import CurrentAccount
+from app.modules.drive.application import service as drive
 from app.modules.extraction.service import FormA5Extraction
 from app.modules.hea.application import stored as hea
 
@@ -304,6 +305,8 @@ async def upload_document(
         ),
         result,
     )
+    # A Form A5 of a Drive review batch is saved: its batch item follows it.
+    await run_in_threadpool(drive.attach_document, db, procurement_id, document.id)
     return document_json(document)
 
 

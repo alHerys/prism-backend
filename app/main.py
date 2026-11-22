@@ -36,6 +36,11 @@ from app.modules.documents.infrastructure.memory import InMemoryDocumentReposito
 from app.modules.documents.infrastructure.original_files import build_original_files
 from app.modules.documents.infrastructure.storage import LocalSourceStorage
 from app.modules.documents.infrastructure.validation import StructuralContentValidator
+from app.modules.drive.api.router import router as drive_router
+from app.modules.drive.application.checks import DriveChecks
+from app.modules.drive.application.service import DriveError
+from app.modules.drive.contracts import DriveClient
+from app.modules.drive.infrastructure.google_client import build_drive_client
 from app.modules.extraction.contracts import FormA5Provider
 from app.modules.extraction.selection import build_extraction
 from app.modules.hea.api.errors import install_error_handlers
@@ -61,6 +66,8 @@ from app.modules.procurement.api.router import router as procurement_router
 from app.modules.procurement.application.models import ProcurementError
 
 API_PREFIX = "/api"
+# create_app builds the Drive client from the settings unless one is given.
+FROM_SETTINGS = object()
 
 
 class HealthResponse(BaseModel):
@@ -89,6 +96,7 @@ def create_app(
     original_files: OriginalFiles | None = None,
     database: Database | None = None,
     account_service: AccountService | None = None,
+    drive_client: DriveClient | None | object = FROM_SETTINGS,
 ) -> FastAPI:
     settings = settings if settings is not None else Settings()
     configure_logging(settings)
@@ -98,6 +106,7 @@ def create_app(
         try:
             yield
         finally:
+            await application.state.drive_checks.stop()
             application.state.document_service.close()
             application.state.database.dispose()
 
@@ -142,6 +151,32 @@ def create_app(
     application.state.form_a5_extraction = build_extraction(
         settings, local_reader, form_a5_provider
     )
+
+    # Folder Pengadaan: read with the service account in the settings; without
+    # a key every check fails at once and Drive is never called.
+    application.state.drive_checks = DriveChecks(
+        database=application.state.database,
+        files=application.state.original_files,
+        extraction=application.state.form_a5_extraction,
+        client=build_drive_client(settings)
+        if drive_client is FROM_SETTINGS
+        else drive_client,  # pyright: ignore[reportArgumentType]
+        max_bytes=settings.max_upload_bytes,
+        check_seconds=settings.drive_check_seconds,
+    )
+
+    @application.exception_handler(DriveError)
+    async def drive_error(request, exc):
+        return JSONResponse(
+            status_code=exc.status,
+            content={
+                "error": {
+                    "code": exc.code,
+                    "message": "The Folder Pengadaan command was rejected.",
+                    "issues": [],
+                }
+            },
+        )
 
     @application.exception_handler(DocumentError)
     async def document_error(request, exc):
@@ -243,6 +278,7 @@ def create_app(
     application.include_router(stored_documents_router, prefix=API_PREFIX)
     application.include_router(spreadsheet_router, prefix=API_PREFIX)
     application.include_router(stored_hea_router, prefix=API_PREFIX)
+    application.include_router(drive_router, prefix=API_PREFIX)
     application.include_router(a5_intake_router, prefix=API_PREFIX)
     application.include_router(pd_router, prefix=API_PREFIX)
     application.add_middleware(BoundedJSONCommands)

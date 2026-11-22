@@ -24,6 +24,7 @@ from app.core.database import SessionDep
 from app.core.errors import ErrorResponse
 from app.core.json_ingress import JSONLimitError, inspect_json
 from app.modules.accounts.api.guard import CurrentAccount
+from app.modules.drive.application import service as drive
 
 from ..application import spreadsheets, stored
 from ..contracts import DocumentError, DocumentRole
@@ -59,8 +60,19 @@ class ReplacesIn(BaseModel):
     expected_revision: Revision
 
 
+class DriveFileIn(BaseModel):
+    """A Folder Pengadaan file PRISM already keeps, and the SHA-256 of the
+    bytes the browser read the table from."""
+
+    model_config = ConfigDict(extra="forbid")
+    id: uuid.UUID
+    sha256: Annotated[str, Field(pattern=r"^[0-9a-fA-F]{64}$")]
+
+
 class SpreadsheetUploadIn(BaseModel):
-    """`sheet` is the browser's `SpreadsheetSheet` of the chosen table."""
+    """`sheet` is the browser's `SpreadsheetSheet` of the chosen table. The
+    XLSX comes as `content` (base64), or as `drive_file` when PRISM already
+    keeps it from a Folder Pengadaan; exactly one of them."""
 
     model_config = ConfigDict(extra="forbid")
     # OE or VENDOR_BID; another role is refused INVALID_DOCUMENT_ROLE.
@@ -71,7 +83,8 @@ class SpreadsheetUploadIn(BaseModel):
     replaces: ReplacesIn | None = None
     filename: Annotated[str, Field(max_length=1024)]
     # The original XLSX, base64.
-    content: str
+    content: str | None = None
+    drive_file: DriveFileIn | None = None
     sheet: Sheet
 
 
@@ -129,10 +142,25 @@ async def upload_spreadsheet(
     extension, content_type = validator.describe(name, XLSX_MIME)
     if extension != "xlsx":
         raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
-    try:
-        content = base64.b64decode(upload.content, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise DocumentError("DOCUMENT_UNREADABLE") from exc
+    if (upload.content is None) == (upload.drive_file is None):
+        raise DocumentError("INVALID_SHEET")
+    if upload.drive_file is not None:
+        drive_file = upload.drive_file
+        extension, content = await run_in_threadpool(
+            drive.stored_for_upload,
+            db,
+            request.app.state.original_files,
+            procurement_id,
+            drive_file.id,
+            drive_file.sha256,
+        )
+        if extension != "xlsx":
+            raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
+    else:
+        try:
+            content = base64.b64decode(upload.content or "", validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise DocumentError("DOCUMENT_UNREADABLE") from exc
     if len(content) > settings.max_upload_bytes:
         raise DocumentError("DOCUMENT_TOO_LARGE", 413)
     await run_in_threadpool(validator.validate, content, "xlsx")
@@ -155,6 +183,8 @@ async def upload_spreadsheet(
             else None,
         ),
     )
+    # A file of a Drive review batch is saved: its batch item is done with it.
+    await run_in_threadpool(drive.attach_document, db, procurement_id, document_id)
     return document_json(stored.get_document(db, procurement_id, document_id))
 
 

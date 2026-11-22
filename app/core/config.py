@@ -46,6 +46,15 @@ class Settings(BaseSettings):
     novita_url: str = ""
     novita_model: str = ""
 
+    # Folder Pengadaan (DEC-025): the Google service account PRISM reads Drive
+    # with, read-only. Hosting passes the key's JSON in
+    # PRISM_DRIVE_SERVICE_ACCOUNT_JSON; locally PRISM_DRIVE_SERVICE_ACCOUNT_FILE
+    # may name a key file outside the repo. Without a key, checks fail at once.
+    drive_service_account_json: SecretStr = SecretStr("")
+    drive_service_account_file: Path | None = None
+    # The whole "Periksa folder", every file read included.
+    drive_check_seconds: float = Field(default=600, gt=0)
+
     app_name: str = "PRISM API"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     cors_origins: list[str] = ["http://localhost:5173"]
