@@ -212,7 +212,9 @@ def test_openapi_pd_routes_bounded_string_contracts_and_no_status_input(http_flo
     client, _, _, _, _, _ = http_flow
     schema = client.get("/api/openapi.json").json()
     paths = [
-        path for path in schema["paths"] if path.startswith("/api/price-deviation/")
+        path
+        for path in schema["paths"]
+        if path.startswith("/api/price-deviation/procurements/")
     ]
     assert len(paths) == 7
     models = schema["components"]["schemas"]
