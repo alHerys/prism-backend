@@ -25,6 +25,7 @@ from app.core.errors import ErrorResponse
 from app.core.json_ingress import JSONLimitError, inspect_json
 from app.modules.accounts.api.guard import CurrentAccount
 from app.modules.drive.application import service as drive
+from app.modules.price_deviation.application import stored as price_deviation
 
 from ..application import spreadsheets, stored
 from ..contracts import DocumentError, DocumentRole
@@ -258,4 +259,6 @@ def confirm_spreadsheet(
         [Edit(e.row_id, e.field, e.value) for e in body.edits],
         body.acknowledged,
     )
+    # Harga Timpang follows its confirmed sources in the same transaction.
+    price_deviation.recalculate(db, account, procurement_id)
     return document_json(stored.get_document(db, procurement_id, document_id))

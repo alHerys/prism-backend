@@ -53,8 +53,12 @@ from app.modules.hea.infrastructure.local_extractor import LocalTextFormA5Extrac
 from app.modules.hea.infrastructure.local_parser import PARSER_VERSION
 from app.modules.hea.infrastructure.memory import InMemoryHEARepository
 from app.modules.price_deviation.api.router import router as pd_router
+from app.modules.price_deviation.api.stored_router import (
+    router as stored_price_router,
+)
 from app.modules.price_deviation.application.models import PDError
 from app.modules.price_deviation.application.service import PDService
+from app.modules.price_deviation.application.stored import PriceResultError
 from app.modules.price_deviation.infrastructure.matching import (
     ConservativeComponentMatcher,
 )
@@ -231,6 +235,19 @@ def create_app(
             },
         )
 
+    @application.exception_handler(PriceResultError)
+    async def price_result_error(request, exc):
+        return JSONResponse(
+            status_code=exc.status,
+            content={
+                "error": {
+                    "code": exc.code,
+                    "message": "The Harga Timpang request was rejected.",
+                    "issues": [],
+                }
+            },
+        )
+
     @application.exception_handler(HEAError)
     async def hea_error(request, exc):
         return JSONResponse(
@@ -279,6 +296,7 @@ def create_app(
     application.include_router(spreadsheet_router, prefix=API_PREFIX)
     application.include_router(stored_hea_router, prefix=API_PREFIX)
     application.include_router(drive_router, prefix=API_PREFIX)
+    application.include_router(stored_price_router, prefix=API_PREFIX)
     application.include_router(a5_intake_router, prefix=API_PREFIX)
     application.include_router(pd_router, prefix=API_PREFIX)
     application.add_middleware(BoundedJSONCommands)
