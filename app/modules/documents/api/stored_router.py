@@ -5,11 +5,12 @@ its filename travels percent-encoded in `X-Document-Filename` and is metadata
 only.
 """
 
+import logging
 import uuid
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Header, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Header, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -21,7 +22,8 @@ from app.modules.hea.application import stored as hea
 
 from ..application import review as review_service
 from ..application import spreadsheets, stored
-from ..application.ports import OriginalFiles
+from ..application.discard import discard_upload
+from ..application.ports import OriginalFiles, StorageUnavailable
 from ..contracts import DocumentError, DocumentRole
 from ..infrastructure.validation import (
     PDF_MIME,
@@ -29,6 +31,8 @@ from ..infrastructure.validation import (
     StructuralContentValidator,
     decode_filename,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     tags=["dokumen"],
@@ -489,3 +493,36 @@ def remove_document(
     else:
         spreadsheets.remove(db, account, procurement_id, document_id, expected_revision)
     return document_json(stored.get_document(db, procurement_id, document_id))
+
+
+def _delete_original(files: OriginalFiles, key: str) -> None:
+    try:
+        files.delete(key)
+    except StorageUnavailable:
+        # The rows are gone already; the file stays behind without a record.
+        logger.warning("Original file of a discarded upload was not deleted: %s", key)
+
+
+@router.post(DOCUMENT + "/discard", status_code=204)
+def discard_document(
+    procurement_id: uuid.UUID,
+    document_id: uuid.UUID,
+    expected_revision: Annotated[int, Query(ge=1)],
+    request: Request,
+    background: BackgroundTasks,
+    db: SessionDep,
+    account: CurrentAccount,
+) -> Response:
+    """Deletes an upload that was never confirmed: its rows and its original
+    file. A document confirmed once is refused (409 DOCUMENT_CONFIRMED) and
+    keeps the removal above."""
+    discarded = discard_upload(
+        db, account, procurement_id, document_id, expected_revision
+    )
+    if discarded.role == DocumentRole.FORM_A5:
+        # A discarded replacement gives its place back to the Form A5 it replaced.
+        hea.recalculate(db, account, procurement_id)
+    files: OriginalFiles = request.app.state.original_files
+    # Runs after the response, so after the commit: a failed commit keeps the file.
+    background.add_task(_delete_original, files, discarded.storage_key)
+    return Response(status_code=204)

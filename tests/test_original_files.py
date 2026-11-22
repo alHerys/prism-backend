@@ -44,6 +44,29 @@ def test_a_local_original_is_never_replaced(tmp_path):
     assert not [p for p in tmp_path.rglob("*.part")]
 
 
+def test_a_local_file_is_deleted_with_its_folder(tmp_path):
+    files = LocalOriginalFiles(tmp_path)
+    files.put(KEY, b"%PDF-1", "application/pdf")
+    files.delete(KEY)
+    assert not (tmp_path / KEY).exists()
+    assert not (tmp_path / KEY).parent.exists()
+    # Deleting again, or a file never written, is fine.
+    files.delete(KEY)
+
+
+def test_deleting_through_a_symlink_is_refused(tmp_path):
+    files = LocalOriginalFiles(tmp_path / "root")
+    files.put(KEY, b"%PDF-1", "application/pdf")
+    target = tmp_path / "elsewhere.pdf"
+    target.write_bytes(b"keep")
+    path = tmp_path / "root" / KEY
+    path.unlink()
+    path.symlink_to(target)
+    with pytest.raises(StorageUnavailable):
+        files.delete(KEY)
+    assert target.read_bytes() == b"keep"
+
+
 @pytest.mark.parametrize(
     "key", ["../x", "documents/../../etc/passwd", "documents/x/original.pdf", "/abs"]
 )
@@ -53,6 +76,8 @@ def test_only_generated_keys_are_accepted(tmp_path, key):
         files.put(key, b"x", "application/pdf")
     with pytest.raises(ValueError):
         files.get(key, 10)
+    with pytest.raises(ValueError):
+        files.delete(key)
 
 
 def test_a_symlinked_local_file_is_refused(tmp_path):
@@ -105,6 +130,20 @@ def test_a_bucket_stores_and_reads_under_the_prefix():
         stub.assert_no_pending_responses()
 
 
+def test_a_bucket_deletes_under_the_prefix():
+    client = s3_client()
+    files = S3OriginalFiles(client, "prism-files", "/trial/")
+    with Stubber(client) as stub:
+        stub.add_response(
+            "delete_object", {}, {"Bucket": "prism-files", "Key": f"trial/{KEY}"}
+        )
+        stub.add_client_error("delete_object", "AccessDenied", http_status_code=403)
+        files.delete(KEY)
+        with pytest.raises(StorageUnavailable):
+            files.delete(KEY)
+        stub.assert_no_pending_responses()
+
+
 def test_bucket_errors_become_storage_unavailable():
     client = s3_client()
     files = S3OriginalFiles(client, "prism-files")
@@ -121,6 +160,8 @@ def test_the_bucket_never_takes_an_unchecked_key():
     files = S3OriginalFiles(s3_client(), "prism-files")
     with pytest.raises(ValueError):
         files.get("../other-bucket-object", 10)
+    with pytest.raises(ValueError):
+        files.delete("../other-bucket-object")
 
 
 def test_settings_choose_the_folder_or_the_bucket(tmp_path):

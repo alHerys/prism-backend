@@ -48,7 +48,9 @@ class StorageUnavailable(Exception):
 
 
 class OriginalFiles(Protocol):
-    """Permanent original files. No method replaces or deletes one."""
+    """Original files. Nothing replaces one; only an upload discarded before
+    it was ever confirmed is deleted."""
 
     def put(self, key: str, content: bytes, content_type: str) -> None: ...
     def get(self, key: str, max_bytes: int) -> bytes: ...
+    def delete(self, key: str) -> None: ...

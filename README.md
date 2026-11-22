@@ -205,6 +205,22 @@ document `409 DOCUMENT_REMOVED` / `409 DOCUMENT_REPLACED`. Each change records a
 Aktivitas `CORRECTED`, `CONFIRMED` or `REMOVED` with its actor in the same
 transaction.
 
+### Discarding an upload never confirmed
+
+| Route | Answer |
+| --- | --- |
+| `POST /api/procurements/{id}/documents/{document_id}/discard?expected_revision=…` | `204`; the Form A5, OE or Rincian Penawaran is gone |
+
+Leaving a review screen while an upload is not confirmed asks the Evaluator to
+keep it as a draft or discard it (Hery, 22 November 2026). Discarding deletes
+the document, its candidate and its review rows, then its original file once the
+transaction is committed (a failed file deletion is logged, the rows stay
+deleted). A replacing upload gives the document it replaced back its place. A
+document confirmed once, even if a correction sent it back to review, is refused
+`409 DOCUMENT_CONFIRMED` and keeps its `DELETE` (marked removed, file kept); `409 STALE_REVISION`,
+`DOCUMENT_REMOVED` and `DOCUMENT_REPLACED` as for every command. It records an
+Aktivitas `REMOVED` "<file> dibuang" with `details.discarded`.
+
 ### OE and Rincian Penawaran
 
 Stage 1 of the spreadsheet reader: the browser reads the XLSX and sends the

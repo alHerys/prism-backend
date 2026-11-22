@@ -66,3 +66,21 @@ def list_activities(
     if procurement_id is not None:
         query = query.where(ActivityRow.procurement_id == procurement_id)
     return [_activity(row) for row in db.scalars(query)]
+
+
+def mentions_document(
+    db: Session, procurement_id: uuid.UUID, type: ActivityType, document_id: uuid.UUID
+) -> bool:
+    """Whether an entry of this kind names the document in its details."""
+    return (
+        db.scalar(
+            select(ActivityRow.id)
+            .where(
+                ActivityRow.procurement_id == procurement_id,
+                ActivityRow.type == type,
+                ActivityRow.details["document_id"].astext == str(document_id),
+            )
+            .limit(1)
+        )
+        is not None
+    )
