@@ -519,6 +519,8 @@ def discard_document(
     """Deletes an upload that was never confirmed: its rows and its original
     file. A document confirmed once is refused (409 DOCUMENT_CONFIRMED) and
     keeps the removal above."""
+    # A file of a Drive review batch waits again; a refused discard undoes this.
+    drive.detach_document(db, document_id)
     discarded = discard_upload(
         db, account, procurement_id, document_id, expected_revision
     )

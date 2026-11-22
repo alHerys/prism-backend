@@ -507,6 +507,16 @@ def attach_document(
         db.flush()
 
 
+def detach_document(db: Session, document_id: uuid.UUID) -> None:
+    """A discarded upload leaves its batch file waiting again, as before it
+    was saved."""
+    db.execute(
+        update(DriveTakeItemRow)
+        .where(DriveTakeItemRow.document_id == document_id)
+        .values(document_id=None)
+    )
+
+
 def overview(db: Session) -> dict[str, Any]:
     """Every linked folder and every review batch of the team."""
     takes = list(db.scalars(select(DriveTakeRow).order_by(DriveTakeRow.created_at)))

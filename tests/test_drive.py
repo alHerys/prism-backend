@@ -677,6 +677,26 @@ def test_documents_saved_from_a_batch_finish_it_and_stay_after_a_restart(
         assert take(client, again["check_id"]).status_code == 201
 
 
+def test_a_discarded_upload_leaves_its_batch_file_waiting_again(
+    first, procurement, drive, reader
+):
+    standard_folder(drive, reader)
+    answer = check(first, procurement)
+    take(first, answer["check_id"])
+    file = by_name(answer)["OE-Perbaikan-Dermaga.xlsx"]
+    oe = save_sheet(first, procurement, file).json()
+
+    discarded = first.post(
+        f"/api/procurements/{procurement}/documents/{oe['id']}/discard",
+        params={"expected_revision": 1},
+    )
+    assert discarded.status_code == 204, discarded.text
+    item = overview(first)["batches"][0]["items"][0]
+    assert item.get("document") is None
+    # The same batch file can be saved again.
+    assert save_sheet(first, procurement, file).status_code == 201
+
+
 def test_a_drive_file_upload_needs_the_bytes_the_browser_read(
     first, procurement, drive, reader
 ):
