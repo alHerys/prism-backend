@@ -23,6 +23,8 @@ from app.modules.extraction.printed import printed_decimal
 from app.modules.extraction.providers.fallback import WithFallback
 from app.modules.extraction.providers.gemini import (
     DEFAULT_MODEL,
+    MAX_LINES,
+    REPLY_SCHEMA,
     GeminiProvider,
     translate,
 )
@@ -815,3 +817,45 @@ def test_drop_area_then_upload_use_one_reading_and_the_review_is_accepted(
         )
     assert saved.status_code == 200, saved.text
     assert provider.calls == 1
+
+
+def _walk(node):
+    yield node
+    if isinstance(node, dict):
+        for child in node.values():
+            yield from _walk(child)
+    elif isinstance(node, list):
+        for child in node:
+            yield from _walk(child)
+
+
+def test_reply_schema_stays_simple_enough_for_google():
+    """Google refuses a schema with bounded nested arrays or anyOf as too
+    complex to serve (400); the line limit is applied when translating."""
+    keys = {
+        key for node in _walk(REPLY_SCHEMA) if isinstance(node, dict) for key in node
+    }
+    assert "maxItems" not in keys
+    assert "anyOf" not in keys
+
+
+def test_translate_still_limits_the_lines():
+    cell = {"text": "Rp 1", "page": 1}
+    row = {"domestic": cell, "foreign": cell, "total": cell}
+    line = {"name": "Item", **row}
+    reply = {
+        "vendor_name": cell,
+        "komponen_biaya": {
+            "goods": [line] * (MAX_LINES + 1),
+            "services": [],
+            "printed": {
+                "goods": row,
+                "services": row,
+                "combined": row,
+                "offer_total": cell,
+            },
+        },
+    }
+    output = translate(reply)
+    assert output.candidate.komponen_biaya is None
+    assert UNREADABLE_TABLE in output.warnings
