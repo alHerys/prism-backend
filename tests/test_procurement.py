@@ -1,6 +1,8 @@
 """Pengadaan, Vendor, and Aktivitas through the HTTP API against PostgreSQL."""
 
 import uuid
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,7 +17,6 @@ HTTPS = "https://testserver"
 
 DRAFT = {
     "name": "Pengecatan Tangki Timbun",
-    "number": "PRC-2026-001",
     "function_name": "Asset Operation Kalimantan",
     "category": "Jasa",
 }
@@ -43,6 +44,14 @@ def second(application, session_for):
         yield client
 
 
+def year_now() -> int:
+    return datetime.now(ZoneInfo("Asia/Jakarta")).year
+
+
+def number_of(response) -> str:
+    return response.json()["number"]
+
+
 def create(client, **changes):
     return client.post("/api/procurements", json={**DRAFT, **changes})
 
@@ -60,7 +69,7 @@ def test_a_procurement_made_by_one_akun_is_seen_and_worked_on_by_another(first, 
     assert created.status_code == 201
     procurement = created.json()
     assert procurement["name"] == DRAFT["name"]
-    assert procurement["number"] == DRAFT["number"]
+    assert procurement["number"] == f"PRC-{year_now()}-001"
     assert procurement["function_name"] == "Asset Operation Kalimantan"
     assert procurement["category"] == "Jasa"
     assert procurement["revision"] == 1
@@ -96,8 +105,8 @@ def test_a_procurement_made_by_one_akun_is_seen_and_worked_on_by_another(first, 
 
 
 def test_list_is_newest_first_with_vendors_in_the_order_added(first):
-    older = create(first, number="PRC-1").json()
-    newer = create(first, number="PRC-2", name="Pengadaan Kedua").json()
+    older = create(first).json()
+    newer = create(first, name="Pengadaan Kedua").json()
     for name in ("PT Satu", "PT Dua"):
         first.post(f"/api/procurements/{older['id']}/vendors", json={"name": name})
     items = first.get("/api/procurements").json()["items"]
@@ -107,8 +116,8 @@ def test_list_is_newest_first_with_vendors_in_the_order_added(first):
 
 
 def test_team_activity_lists_every_procurement_newest_first(first, second):
-    one = create(first, number="PRC-1").json()
-    two = create(second, number="PRC-2", name="Pengadaan Kedua").json()
+    one = create(first).json()
+    two = create(second, name="Pengadaan Kedua").json()
     first.post(f"/api/procurements/{one['id']}/vendors", json={"name": "PT Satu"})
     items = second.get("/api/activities").json()["items"]
     assert [(a["procurement_id"], a["type"], a["actor"]["name"]) for a in items] == [
@@ -122,15 +131,12 @@ def test_team_activity_lists_every_procurement_newest_first(first, second):
 # --- validation -------------------------------------------------------------
 
 
-def test_blank_name_and_number_are_refused_together(first):
-    response = create(first, name="  ", number="")
+def test_blank_name_is_refused(first):
+    response = create(first, name="  ")
     assert response.status_code == 422
     assert error_of(response) == (
         "FIELD_REQUIRED",
-        [
-            {"code": "REQUIRED", "field": "name"},
-            {"code": "REQUIRED", "field": "number"},
-        ],
+        [{"code": "REQUIRED", "field": "name"}],
     )
 
 
@@ -155,17 +161,55 @@ def test_each_kategori_is_accepted(first, category):
     assert create(first, category=category).json()["category"] == category
 
 
-def test_number_is_used_once_across_the_team(first, second):
-    create(first)
-    response = create(second, number=f"  {DRAFT['number']} ", name="Lain")
-    assert response.status_code == 409
-    assert error_of(response)[0] == "DUPLICATE_NUMBER"
-    assert len(first.get("/api/procurements").json()["items"]) == 1
+def test_the_server_numbers_each_pengadaan_in_turn_across_the_team(first, second):
+    year = year_now()
+    numbers = [number_of(create(client)) for client in (first, second, first)]
+    assert numbers == [f"PRC-{year}-001", f"PRC-{year}-002", f"PRC-{year}-003"]
 
 
-def test_name_and_number_are_saved_without_surrounding_spaces(first):
-    created = create(first, name="  Pengadaan A ", number=" PRC-9 ").json()
-    assert (created["name"], created["number"]) == ("Pengadaan A", "PRC-9")
+def test_a_number_from_the_page_is_refused(first):
+    response = create(first, number="PRC-2026-001")
+    assert response.status_code == 422
+    assert error_of(response)[0] == "REQUEST_VALIDATION_FAILED"
+
+
+def insert_number(database, number: str) -> None:
+    with database.transaction() as db:
+        db.execute(
+            text(
+                "INSERT INTO procurements (id, name, number, function_name, category,"
+                " revision) VALUES (:id, 'Lama', :number, 'Asset Operation Kalimantan',"
+                " 'Jasa', 1)"
+            ),
+            {"id": uuid.uuid4(), "number": number},
+        )
+
+
+def test_numbering_continues_after_the_highest_of_the_year_and_ignores_other_formats(
+    first, database
+):
+    year = year_now()
+    for typed in (f"PRC-{year}-007", f"PRC-{year - 1}-120", "UJI-001", f"PRC-{year}-x"):
+        insert_number(database, typed)
+    assert number_of(create(first)) == f"PRC-{year}-008"
+
+
+def test_the_running_number_grows_to_four_digits_after_999(first, database):
+    insert_number(database, f"PRC-{year_now()}-999")
+    assert number_of(create(first)) == f"PRC-{year_now()}-1000"
+
+
+def test_the_year_follows_wib_not_utc():
+    from app.modules.procurement.application.service import numbering_year
+
+    utc = ZoneInfo("UTC")
+    assert numbering_year(datetime(2026, 12, 31, 16, 59, tzinfo=utc)) == 2026
+    # 31 December 2026, 17:00 UTC is 1 January 2027, 00:00 in WIB.
+    assert numbering_year(datetime(2026, 12, 31, 17, 0, tzinfo=utc)) == 2027
+
+
+def test_name_is_saved_without_surrounding_spaces(first):
+    assert create(first, name="  Pengadaan A ").json()["name"] == "Pengadaan A"
 
 
 def test_unknown_fields_and_an_actor_from_the_page_are_refused(first):
@@ -178,8 +222,8 @@ def test_unknown_fields_and_an_actor_from_the_page_are_refused(first):
 
 
 def test_vendor_names_are_unique_per_procurement_ignoring_case(first, second):
-    one = create(first, number="PRC-1").json()
-    two = create(first, number="PRC-2").json()
+    one = create(first).json()
+    two = create(first).json()
     assert (
         first.post(f"/api/procurements/{one['id']}/vendors", json={"name": "PT Jaya"})
     ).status_code == 201
@@ -218,7 +262,6 @@ def test_refused_commands_record_no_activity(first):
     procurement = create(first).json()
     first.post(f"/api/procurements/{procurement['id']}/vendors", json={"name": "PT A"})
     before = first.get("/api/activities").json()["items"]
-    create(first)  # duplicate number
     first.post(f"/api/procurements/{procurement['id']}/vendors", json={"name": "pt a"})
     first.post(f"/api/procurements/{procurement['id']}/vendors", json={"name": ""})
     assert first.get("/api/activities").json()["items"] == before

@@ -111,7 +111,7 @@ are ISO 8601 in UTC.
 
 | Route | Answer |
 | --- | --- |
-| `POST /api/procurements` `{"name","number","function_name","category"}` | `201` with the Pengadaan |
+| `POST /api/procurements` `{"name","function_name","category"}` | `201` with the Pengadaan; the server numbers it `PRC-<year in WIB>-<running number of the year>`, such as `PRC-2026-001` |
 | `GET /api/procurements` | `{"items":[...]}`, newest first, each with its `vendors` |
 | `GET /api/procurements/{id}` | The Pengadaan with `vendors` and its `activities` |
 | `POST /api/procurements/{id}/vendors` `{"name","expected_revision"?}` | `201` with the Vendor and `procurement_revision` |

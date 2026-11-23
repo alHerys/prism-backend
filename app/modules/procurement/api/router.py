@@ -28,7 +28,6 @@ router = APIRouter(
 class CreateProcurementRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(max_length=300)
-    number: str = Field(max_length=100)
     function_name: str = Field(max_length=200)
     # Checked by the service, so a missing Kategori gets its own error code.
     category: str | None = Field(default=None, max_length=32)
@@ -104,7 +103,7 @@ def create_procurement(
     created = service.create_procurement(
         db,
         account,
-        NewProcurement(body.name, body.number, body.function_name, body.category),
+        NewProcurement(body.name, body.function_name, body.category),
     )
     return procurement_json(created)
 

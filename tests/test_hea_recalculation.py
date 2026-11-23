@@ -267,9 +267,7 @@ def test_a_failed_calculation_leaves_new_preferensi_unconfirmed(
 
 
 def test_other_pengadaan_are_not_calculated(first, procurement):
-    elsewhere = first.post(
-        "/api/procurements", json={**PROCUREMENT, "number": "PRC-2026-998"}
-    ).json()["id"]
+    elsewhere = first.post("/api/procurements", json=PROCUREMENT).json()["id"]
     vendor = add_vendor(first, elsewhere, "PT Lain")
     form_a5(first, elsewhere, vendor, SATU)
     preferences(first, elsewhere, 0, "0.25", "0.075")

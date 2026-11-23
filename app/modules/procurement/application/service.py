@@ -4,8 +4,11 @@ Every Akun sees and works on every Pengadaan (DEC-026). Each command records
 its Aktivitas in the same transaction, with the actor from the session.
 """
 
+import re
 import uuid
 from collections import defaultdict
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -68,11 +71,43 @@ def _vendors_of(db: Session, procurement_ids: list[uuid.UUID]) -> dict:
     return grouped
 
 
+_WIB = ZoneInfo("Asia/Jakarta")
+# Another Akun may take the same number between reading and saving it.
+_NUMBER_ATTEMPTS = 5
+
+
+def numbering_year(now: datetime | None = None) -> int:
+    """The year of the number: the calendar year in WIB, whatever zone `now` is in."""
+    return (now or datetime.now(_WIB)).astimezone(_WIB).year
+
+
+def _next_number(db: Session, year: int) -> str:
+    """PRC-<year>-<running number>, one more than the highest of that year.
+
+    The running number has three digits and grows to four after 999. Numbers that
+    were typed in another format are left alone and never counted.
+    """
+    prefix = f"PRC-{year}-"
+    pattern = re.compile(rf"{prefix}(\d+)")
+    highest = 0
+    for existing in db.scalars(
+        select(ProcurementRow.number).where(ProcurementRow.number.like(f"{prefix}%"))
+    ):
+        found = pattern.fullmatch(existing)
+        if found:
+            highest = max(highest, int(found.group(1)))
+    return f"{prefix}{highest + 1:03d}"
+
+
 def create_procurement(
-    db: Session, account: Account, new: NewProcurement
+    db: Session,
+    account: Account,
+    new: NewProcurement,
+    *,
+    now: datetime | None = None,
 ) -> Procurement:
-    name, number = new.name.strip(), new.number.strip()
-    _required(name=name, number=number)
+    name = new.name.strip()
+    _required(name=name)
     function_name = match_fungsi(new.function_name)
     if function_name is None:
         raise ProcurementError(
@@ -82,22 +117,25 @@ def create_procurement(
         raise ProcurementError(
             "CATEGORY_REQUIRED", (ProcurementIssue("REQUIRED", "category"),)
         )
-    if db.scalar(select(ProcurementRow.id).where(ProcurementRow.number == number)):
+    year = numbering_year(now)
+    for _ in range(_NUMBER_ATTEMPTS):
+        row = ProcurementRow(
+            name=name,
+            number=_next_number(db, year),
+            function_name=function_name,
+            category=new.category,
+            revision=1,
+        )
+        try:
+            with db.begin_nested():
+                db.add(row)
+                db.flush()
+            break
+        except IntegrityError:
+            # Another Akun saved the same number at the same moment: take the next one.
+            continue
+    else:
         raise ProcurementError("DUPLICATE_NUMBER")
-    row = ProcurementRow(
-        name=name,
-        number=number,
-        function_name=function_name,
-        category=new.category,
-        revision=1,
-    )
-    try:
-        with db.begin_nested():
-            db.add(row)
-            db.flush()
-    except IntegrityError:
-        # Another Akun saved the same number at the same moment.
-        raise ProcurementError("DUPLICATE_NUMBER") from None
     activity.record(
         db,
         account,
