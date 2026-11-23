@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import create_app
+from app.modules.documents.infrastructure.validation import DOC_REL_NS, SHEET_NS
 from app.modules.drive.contracts import PDF_MIME, SHEET_MIME, XLSX_MIME
 from app.modules.extraction.contracts import (
     ExtractionFailed,
@@ -27,10 +28,43 @@ from tests.test_stored_documents import HTTPS, PROCUREMENT, blank_pdf, code, fig
 LINK = "https://drive.google.com/drive/folders/folder-a"
 
 
+def _escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 @functools.cache
-def book(*sheets: str, marker: str = "") -> bytes:
-    """The same bytes on every call: a ZIP written now carries the current time."""
-    parts = workbook_parts()
+def book(*sheets: str, marker: str = "", rows: tuple[str, ...] = ()) -> bytes:
+    """The same bytes on every call: a ZIP written now carries the current time.
+    Each of `rows` is one text cell on its own row of the first sheet, kept in
+    the shared strings as Excel writes them; a blank one leaves an empty row."""
+    if rows:
+        cells = "".join(
+            f'<row r="{n}"><c r="B{n}" t="s"><v>{n - 1}</v></c></row>'
+            for n, _ in enumerate(rows, 1)
+        )
+        parts = workbook_parts(
+            sheet_body=(
+                f'<dimension ref="B1:B{len(rows)}"/><sheetData>{cells}</sheetData>'
+            )
+        )
+        strings = "".join(f"<si><t>{_escape(text)}</t></si>" for text in rows)
+        parts["xl/sharedStrings.xml"] = (
+            f'<sst xmlns="{SHEET_NS}" count="{len(rows)}">{strings}</sst>'
+        )
+        parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
+            "</Types>",
+            '<Override PartName="/xl/sharedStrings.xml" ContentType="application/'
+            'vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>',
+        )
+        parts["xl/_rels/workbook.xml.rels"] = parts[
+            "xl/_rels/workbook.xml.rels"
+        ].replace(
+            "</Relationships>",
+            f'<Relationship Id="r9" Type="{DOC_REL_NS}/sharedStrings" '
+            'Target="sharedStrings.xml"/></Relationships>',
+        )
+    else:
+        parts = workbook_parts()
     names = sheets or ("RAB",)
     parts["xl/workbook.xml"] = parts["xl/workbook.xml"].replace(
         '<sheet name="Fictional" sheetId="1" r:id="r1"/>',
@@ -76,6 +110,26 @@ class NamedReader:
         )
 
 
+class LineFinder:
+    """Finds the Vendor on the line a test marked "Penyedia: <name>"; records
+    every piece of the workbook it was given."""
+
+    def __init__(self):
+        self.calls: list[list[str]] = []
+
+    async def find_vendor(self, lines: list[str]) -> str | None:
+        self.calls.append(lines)
+        for line in lines:
+            if line.startswith("Penyedia: "):
+                return line.removeprefix("Penyedia: ")
+        return None
+
+
+@pytest.fixture
+def finder():
+    return LineFinder()
+
+
 @pytest.fixture
 def drive():
     fake = FakeDrive()
@@ -89,12 +143,13 @@ def reader():
 
 
 @pytest.fixture
-def application(database, tmp_path, drive, reader):
+def application(database, tmp_path, drive, reader, finder):
     return create_app(
         Settings(_env_file=None, upload_root=tmp_path / "runtime"),  # pyright: ignore[reportCallIssue]
         database=database,
         form_a5_provider=reader,
         drive_client=drive,
+        vendor_name_finder=finder,
     )
 
 
@@ -170,8 +225,18 @@ def standard_folder(drive, reader):
         "f-bid-karang",
         "Penawaran-Karang-Bahari-Fiktif.xlsx",
         XLSX_MIME,
-        book("Penawaran", marker="karang"),
+        KARANG_BID,
     )
+
+
+KARANG_BID = book(
+    "Penawaran",
+    rows=(
+        "RINCIAN PENAWARAN HARGA",
+        "PT PERTAMINA PATRA NIAGA",
+        "PT. KARANG BAHARI FIKTIF",
+    ),
+)
 
 
 # --- links and folder failures ------------------------------------------------
@@ -289,7 +354,7 @@ def test_a_mixed_folder_answers_every_file_with_its_candidates_and_problems(
         "f-sheet-lumut",
         "Penawaran Lumut Samudra Fiktif",
         SHEET_MIME,
-        book("Rekap", marker="lumut"),
+        book("Rekap", rows=("CV LUMUT SAMUDRA FIKTIF",)),
     )
     drive.file(
         "folder-a", "f-a5-unread", "Form-A5-Sungai-Lebar.pdf", PDF_MIME, a5(None)
@@ -302,7 +367,7 @@ def test_a_mixed_folder_answers_every_file_with_its_candidates_and_problems(
         "f-copy",
         "Penawaran-Karang-Bahari-Fiktif (1).xlsx",
         XLSX_MIME,
-        book("Penawaran", marker="karang"),
+        KARANG_BID,
     )
     drive.file("folder-a", "f-hea", "Perhitungan HEA.xlsx", XLSX_MIME, book(marker="h"))
     drive.file("folder-a", "f-photo", "Foto lokasi.jpg", "image/jpeg", b"\xff\xd8")
@@ -357,7 +422,7 @@ def test_a_mixed_folder_answers_every_file_with_its_candidates_and_problems(
     assert karang["role"] == "FORM_A5"
     assert karang["vendor_name"] == "PT Karang Bahari Fiktif"
     assert karang["form_a5"]["hpb"]["value"] == "1000"
-    # The Rincian Penawaran names the Vendor without "PT"; the Form A5 spelling wins.
+    # The Rincian Penawaran prints the Vendor in its own spelling; the Form A5's wins.
     bid = files["Penawaran-Karang-Bahari-Fiktif.xlsx"]
     assert (bid["role"], bid["vendor_name"]) == (
         "VENDOR_BID",
@@ -372,7 +437,8 @@ def test_a_mixed_folder_answers_every_file_with_its_candidates_and_problems(
         None,
         None,
     )
-    assert unread["vendor_name"] == "Sungai Lebar"
+    # A file name is no Vendor: an unread Form A5 has none.
+    assert unread["vendor_name"] is None
     assert files["Penawaran.xlsx"]["vendor_name"] is None
     problems = {name: f["problem"] for name, f in files.items()}
     assert problems | {} == {
@@ -409,11 +475,134 @@ def test_a_mixed_folder_answers_every_file_with_its_candidates_and_problems(
     assert served.headers["content-type"] == XLSX_MIME
     assert served.headers["cache-control"] == "private, no-store"
     exported = first.get(sheet["source_url"])
-    assert exported.content == book("Rekap", marker="lumut")
+    assert exported.content == book("Rekap", rows=("CV LUMUT SAMUDRA FIKTIF",))
     assert (
         "Penawaran%20Lumut%20Samudra%20Fiktif.xlsx"
         in exported.headers["content-disposition"]
     )
+
+
+def bid_vendors(answer):
+    return {
+        f["name"]: f["vendor_name"]
+        for f in answer["files"]
+        if f["role"] == "VENDOR_BID"
+    }
+
+
+def test_a_rincian_penawaran_takes_the_vendor_of_the_form_a5_printed_in_it(
+    first, procurement, drive, reader, finder
+):
+    drive.file(
+        "folder-a",
+        "f-a5-usaha",
+        "Form A5 UJF.pdf",
+        PDF_MIME,
+        reader.knows(a5("PT. USAHA JAYA FIKTIF"), "PT. USAHA JAYA FIKTIF"),
+    )
+    # Named by initials only; the workbook prints the Vendor without the dot.
+    drive.file(
+        "folder-a",
+        "f-bid-usaha",
+        "Penawaran Harga UJF.xlsx",
+        XLSX_MIME,
+        book(
+            rows=("Penawaran Harga", "PT PERTAMINA PATRA NIAGA", "PT USAHA JAYA FIKTIF")
+        ),
+    )
+
+    answer = check(first, procurement)
+
+    assert bid_vendors(answer) == {"Penawaran Harga UJF.xlsx": "PT. USAHA JAYA FIKTIF"}
+    # Found in the cells: the workbook is never sent out.
+    assert finder.calls == []
+
+
+def test_without_its_form_a5_the_vendor_is_read_fifty_lines_at_a_time(
+    first, procurement, drive, finder
+):
+    lines = [f"Item {n}" for n in range(1, 71)] + ["Penyedia: PT Baru Fiktif"]
+    lines += [f"Item {n}" for n in range(71, 200)]
+    # Empty rows are no lines.
+    drive.file(
+        "folder-a", "f-bid", "Penawaran.xlsx", XLSX_MIME, book(rows=("", *lines))
+    )
+
+    answer = check(first, procurement)
+
+    assert bid_vendors(answer) == {"Penawaran.xlsx": "PT Baru Fiktif"}
+    # The name is on line 71: the second piece finds it and reading stops.
+    assert [len(piece) for piece in finder.calls] == [50, 50]
+    assert finder.calls[0][0] == "Item 1"
+
+
+def test_a_vendor_read_from_the_workbook_lands_on_its_form_a5(
+    first, procurement, drive, reader, finder
+):
+    drive.file(
+        "folder-a",
+        "f-a5",
+        "Form A5.pdf",
+        PDF_MIME,
+        reader.knows(a5("CV Baru Fiktif"), "CV Baru Fiktif"),
+    )
+    # The cell names the Vendor in a sentence, so only the reader finds it.
+    drive.file(
+        "folder-a",
+        "f-bid",
+        "Penawaran.xlsx",
+        XLSX_MIME,
+        book(rows=("Hormat kami, CV Baru Fiktif", "Penyedia: CV. BARU FIKTIF")),
+    )
+
+    answer = check(first, procurement)
+
+    assert bid_vendors(answer) == {"Penawaran.xlsx": "CV Baru Fiktif"}
+    assert len(finder.calls) == 1
+
+
+def test_a_workbook_printing_two_vendors_of_the_folder_is_read_by_the_reader(
+    first, procurement, drive, reader, finder
+):
+    for name in ("PT Satu Fiktif", "PT Dua Fiktif"):
+        drive.file(
+            "folder-a",
+            f"f-{name}",
+            f"Form A5 {name}.pdf",
+            PDF_MIME,
+            reader.knows(a5(name), name),
+        )
+    drive.file(
+        "folder-a",
+        "f-bid",
+        "Penawaran.xlsx",
+        XLSX_MIME,
+        book(rows=("PT Satu Fiktif", "PT Dua Fiktif", "Penyedia: PT Dua Fiktif")),
+    )
+
+    answer = check(first, procurement)
+
+    assert bid_vendors(answer) == {"Penawaran.xlsx": "PT Dua Fiktif"}
+    assert len(finder.calls) == 1
+
+
+def test_a_vendor_not_found_in_four_pieces_stays_unknown(
+    first, procurement, drive, finder
+):
+    lines = tuple(f"Item {n}" for n in range(1, 301))
+    drive.file(
+        "folder-a",
+        "f-bid",
+        "Penawaran PT Nama Berkas.xlsx",
+        XLSX_MIME,
+        book(rows=lines),
+    )
+
+    answer = check(first, procurement)
+
+    # Never the file name: the preview lists it under "Vendor belum diketahui".
+    assert bid_vendors(answer) == {"Penawaran PT Nama Berkas.xlsx": None}
+    assert [len(piece) for piece in finder.calls] == [50, 50, 50, 50]
 
 
 def test_another_akun_sees_the_same_check(first, second, procurement, drive, reader):

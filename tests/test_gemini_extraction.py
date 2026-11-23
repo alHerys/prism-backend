@@ -29,7 +29,7 @@ from app.modules.extraction.providers.gemini import (
     translate,
 )
 from app.modules.extraction.providers.local import LocalReaderProvider
-from app.modules.extraction.selection import select_provider
+from app.modules.extraction.selection import select_provider, select_vendor_finder
 from app.modules.extraction.service import FormA5Extraction
 from app.modules.hea.infrastructure.local_extractor import LocalTextFormA5Extractor
 from tests.test_form_a5_review import plain
@@ -859,3 +859,62 @@ def test_translate_still_limits_the_lines():
     output = translate(reply)
     assert output.candidate.komponen_biaya is None
     assert UNREADABLE_TABLE in output.warnings
+
+
+# --- the Vendor of a Rincian Penawaran --------------------------------------------
+
+
+LINES = ["RINCIAN PENAWARAN HARGA", "Kepada: PT Pertamina Fiktif", "PT Penyedia Fiktif"]
+
+
+def test_only_the_lines_given_are_sent_and_the_vendor_is_read_from_the_reply(
+    caplog,
+):
+    caplog.set_level(logging.DEBUG)
+    script = Script(answer({"vendor_name": "PT Penyedia Fiktif"}))
+    found = asyncio.run(gemini(script).find_vendor(LINES))
+    assert found == "PT Penyedia Fiktif"
+    (request,) = script.requests
+    body = json.loads(request.content)
+    (user,) = body["contents"]
+    # Text only: no workbook goes out, just the lines, one per row.
+    assert [list(part) for part in user["parts"]] == [["text"]]
+    assert "\n".join(LINES) in user["parts"][0]["text"]
+    assert request.headers["x-goog-api-key"] == KEY
+    instruction = body["systemInstruction"]["parts"][0]["text"]
+    assert "untrusted" in instruction and "Pertamina" in instruction
+    schema = body["generationConfig"]["responseJsonSchema"]
+    assert schema["required"] == ["vendor_name"]
+    assert "PT Penyedia Fiktif" not in caplog.text and KEY not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"vendor_name": None},
+        {"vendor_name": "   "},
+        {"vendor_name": "PT\x00Rusak"},
+        {"vendor_name": "x" * 201},
+        {"other": "PT Penyedia Fiktif"},
+    ],
+)
+def test_a_reply_without_a_clean_vendor_name_is_not_found(reply):
+    assert asyncio.run(gemini(Script(answer(reply))).find_vendor(LINES)) is None
+
+
+def test_a_failing_gemini_fails_the_vendor_reading_like_form_a5():
+    script = Script(httpx.Response(403, text="denied"))
+    with pytest.raises(ExtractionFailed):
+        asyncio.run(gemini(script).find_vendor(LINES))
+
+
+def test_the_vendor_reader_is_gemini_only_where_gemini_reads_form_a5():
+    allowed = {"extraction_external_allowed": True, "PRISM_GEMINI_API_KEY": KEY}
+    assert (
+        select_vendor_finder(settings(extraction_provider="local", **allowed)) is None
+    )
+    assert select_vendor_finder(settings(extraction_provider="gemini")) is None
+    assert isinstance(
+        select_vendor_finder(settings(extraction_provider="gemini", **allowed)),
+        GeminiProvider,
+    )

@@ -41,8 +41,8 @@ from app.modules.drive.application.checks import DriveChecks
 from app.modules.drive.application.service import DriveError
 from app.modules.drive.contracts import DriveClient
 from app.modules.drive.infrastructure.google_client import build_drive_client
-from app.modules.extraction.contracts import FormA5Provider
-from app.modules.extraction.selection import build_extraction
+from app.modules.extraction.contracts import FormA5Provider, VendorNameFinder
+from app.modules.extraction.selection import build_extraction, select_vendor_finder
 from app.modules.hea.api.errors import install_error_handlers
 from app.modules.hea.api.router import router as hea_router
 from app.modules.hea.api.stored_router import router as stored_hea_router
@@ -101,6 +101,7 @@ def create_app(
     database: Database | None = None,
     account_service: AccountService | None = None,
     drive_client: DriveClient | None | object = FROM_SETTINGS,
+    vendor_name_finder: VendorNameFinder | None | object = FROM_SETTINGS,
 ) -> FastAPI:
     settings = settings if settings is not None else Settings()
     configure_logging(settings)
@@ -165,6 +166,9 @@ def create_app(
         client=build_drive_client(settings)
         if drive_client is FROM_SETTINGS
         else drive_client,  # pyright: ignore[reportArgumentType]
+        vendor_finder=select_vendor_finder(settings)
+        if vendor_name_finder is FROM_SETTINGS
+        else vendor_name_finder,  # pyright: ignore[reportArgumentType]
         max_bytes=settings.max_upload_bytes,
         check_seconds=settings.drive_check_seconds,
     )

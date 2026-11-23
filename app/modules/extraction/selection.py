@@ -10,7 +10,7 @@ with nothing usable, the local reader reads the same PDF.
 from app.core.config import Settings
 from app.modules.hea.contracts.diagnostics import DiagnosticFormA5Extractor
 
-from .contracts import FormA5Provider
+from .contracts import FormA5Provider, VendorNameFinder
 from .providers.disabled import DisabledProvider
 from .providers.fallback import WithFallback
 from .providers.gemini import GeminiProvider
@@ -31,7 +31,22 @@ def select_provider(
         return DisabledProvider(chosen)
     if chosen == "novita":
         return NovitaProvider(settings.novita_url, settings.novita_model)
-    gemini = GeminiProvider(
+    return WithFallback(_gemini(settings), LocalReaderProvider(local_reader))
+
+
+def select_vendor_finder(settings: Settings) -> VendorNameFinder | None:
+    """Gemini reads a Rincian Penawaran's Vendor only where it reads Form A5;
+    otherwise no one does, and that Vendor stays unknown."""
+    if (
+        settings.extraction_provider != "gemini"
+        or not settings.extraction_external_allowed
+    ):
+        return None
+    return _gemini(settings)
+
+
+def _gemini(settings: Settings) -> GeminiProvider:
+    return GeminiProvider(
         settings.gemini_api_key.get_secret_value(),
         settings.gemini_model,
         thinking_level=settings.gemini_thinking_level,
@@ -40,7 +55,6 @@ def select_provider(
         max_attempts=settings.gemini_max_attempts,
         concurrency=settings.gemini_concurrency,
     )
-    return WithFallback(gemini, LocalReaderProvider(local_reader))
 
 
 def build_extraction(

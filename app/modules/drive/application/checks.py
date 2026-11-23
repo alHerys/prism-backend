@@ -29,6 +29,7 @@ from app.modules.documents.infrastructure.validation import (
     SHEET_NS,
     StructuralContentValidator,
 )
+from app.modules.extraction.contracts import ExtractionFailed, VendorNameFinder
 from app.modules.extraction.service import FormA5Extraction
 
 from ..contracts import (
@@ -42,7 +43,8 @@ from ..contracts import (
     FolderTarget,
     format_of,
 )
-from ..domain.guess import guess_role, match_known, vendor_from_name
+from ..domain import workbook
+from ..domain.guess import guess_role, match_known, vendor_in_cells
 from . import service
 from .service import Baseline, KeptFile
 
@@ -53,6 +55,10 @@ T = TypeVar("T")
 MAX_ITEMS = 1000
 # Files read at the same time: each Form A5 waits on the reader for seconds.
 READ_AT_ONCE = 4
+# A Rincian Penawaran goes to the Vendor reader a piece at a time, so that no
+# more of it is sent than needed (Hery, 23 Nov 2026).
+PIECE_LINES = 50
+MAX_PIECES = 4
 CONTENT_TYPES = {
     "pdf": "application/pdf",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -78,6 +84,9 @@ class DriveChecks:
     extraction: FormA5Extraction
     # None when the server has no service account key: no Drive call is made.
     client: DriveClient | None
+    # Reads a Rincian Penawaran's Vendor when no cell names a known one; None
+    # leaves that Vendor unknown.
+    vendor_finder: VendorNameFinder | None = None
     max_bytes: int = 10 * 1024 * 1024
     check_seconds: float = 600
     tasks: dict[uuid.UUID, asyncio.Task] = field(default_factory=dict)
@@ -193,7 +202,8 @@ class DriveChecks:
             ]
         listing = [{"id": item.id, "version": versions[item.id]} for item in listed]
         present = await self.transaction(service.presence, procurement_id)
-        files, kept = _answer(reads, present, changes)
+        bid_vendors = await self._bid_vendors(reads, present)
+        files, kept = _answer(reads, present, changes, bid_vendors)
         stored = await self.transaction(
             lambda db: service.finish_check(
                 db,
@@ -208,6 +218,49 @@ class DriveChecks:
         )
         if not stored:
             raise Cancelled()
+
+    async def _bid_vendors(
+        self, reads: list[_Read], present: service.Presence
+    ) -> dict[str, str | None]:
+        """The Vendor of each readable Rincian Penawaran, by file ID."""
+        known = [
+            vendor
+            for read in reads
+            if _role(read) == "FORM_A5" and (vendor := _form_a5_vendor(read, present))
+        ]
+        known += present.vendor_names
+        by_content: dict[str | None, str | None] = {}
+        vendors: dict[str, str | None] = {}
+        for read in reads:
+            if _role(read) != "VENDOR_BID" or read.rows is None:
+                continue
+            if read.sha256 not in by_content:
+                by_content[read.sha256] = await self._bid_vendor(read.rows, known)
+            vendors[read.item.id] = by_content[read.sha256]
+        return vendors
+
+    async def _bid_vendor(self, rows: list[list[str]], known: list[str]) -> str | None:
+        vendor = vendor_in_cells((cell for row in rows for cell in row), known)
+        if vendor is None and self.vendor_finder is not None:
+            found = await self._find_vendor(rows)
+            vendor = match_known(found, known) if found else None
+        return _short(vendor)
+
+    async def _find_vendor(self, rows: list[list[str]]) -> str | None:
+        """Sends the workbook PIECE_LINES lines at a time, at most MAX_PIECES
+        pieces, and stops at the first piece the name is found in."""
+        assert self.vendor_finder is not None
+        lines = [workbook.line(row) for row in rows[: PIECE_LINES * MAX_PIECES]]
+        for start in range(0, len(lines), PIECE_LINES):
+            try:
+                found = await self.vendor_finder.find_vendor(
+                    lines[start : start + PIECE_LINES]
+                )
+            except ExtractionFailed:
+                return None
+            if found and found.strip():
+                return found.strip()
+        return None
 
     async def _read_all(
         self, check_id: uuid.UUID, client: DriveClient, items: list[DriveItem]
@@ -296,6 +349,7 @@ class DriveChecks:
                 read.form_a5 = result.candidate.model_dump(mode="json")
         else:
             read.sheets = await run_in_threadpool(sheet_names, content)
+            read.rows = await run_in_threadpool(_rows, content)
         return read
 
 
@@ -311,6 +365,7 @@ class _Read:
     sha256: str | None = None
     form_a5: dict[str, Any] | None = None
     sheets: list[str] | None = None
+    rows: list[list[str]] | None = None
 
     def problem(self, code: FileProblem) -> _Read:
         self.problem_code = code
@@ -358,39 +413,50 @@ async def _children(client: DriveClient, folder: DriveItem) -> list[DriveItem]:
             return items
 
 
+def _rows(content: bytes) -> list[list[str]]:
+    try:
+        return workbook.rows(content)
+    except ValueError, KeyError, SyntaxError, zipfile.BadZipFile:
+        # Validated, yet unexpected inside: no text to find a Vendor in.
+        return []
+
+
+def _role(read: _Read) -> str:
+    return (
+        guess_role(read.item.name, read.format, read.form_a5 is not None)  # pyright: ignore[reportArgumentType]
+        if read.problem_code is None
+        else _role_of_unread(read.item.name, read.format)
+    )
+
+
+def _short(vendor: str | None) -> str | None:
+    # The page shows at most 200 characters of a Vendor name.
+    return (vendor.strip()[:200].strip() or None) if vendor else None
+
+
+def _form_a5_vendor(read: _Read, present: service.Presence) -> str | None:
+    name = ((read.form_a5 or {}).get("vendor_name") or "").strip()
+    return _short(match_known(name, present.vendor_names)) if name else None
+
+
 def _answer(
-    reads: list[_Read], present: service.Presence, changes: dict[str, str]
+    reads: list[_Read],
+    present: service.Presence,
+    changes: dict[str, str],
+    bid_vendors: dict[str, str | None],
 ) -> tuple[list[dict[str, Any]], list[KeptFile]]:
     """FolderFile entries with their candidates, and the bytes to keep."""
-    read_vendors = [
-        r.form_a5["vendor_name"].strip()
-        for r in reads
-        if r.form_a5 and (r.form_a5.get("vendor_name") or "").strip()
-    ]
-    known = [*read_vendors, *present.vendor_names]
     seen: set[str] = set()
     files: list[dict[str, Any]] = []
     kept: list[KeptFile] = []
     for read in reads:
         item = read.item
-        role = (
-            guess_role(item.name, read.format, read.form_a5 is not None)  # pyright: ignore[reportArgumentType]
-            if read.problem_code is None
-            else _role_of_unread(item.name, read.format)
-        )
+        role = _role(read)
         vendor: str | None = None
         if role == "FORM_A5":
-            read_name = ((read.form_a5 or {}).get("vendor_name") or "").strip()
-            vendor = (
-                match_known(read_name, present.vendor_names)
-                if read_name
-                else vendor_from_name(item.name, known)
-            )
+            vendor = _form_a5_vendor(read, present)
         elif role == "VENDOR_BID":
-            vendor = vendor_from_name(item.name, known)
-        if vendor is not None:
-            # The page shows at most 200 characters of a Vendor name.
-            vendor = vendor.strip()[:200].strip() or None
+            vendor = bid_vendors.get(item.id)
         problem = read.problem_code
         if problem is None and read.sha256 in seen:
             problem = "DUPLICATE"

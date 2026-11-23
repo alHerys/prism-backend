@@ -9,11 +9,14 @@ preview and corrects on the review page; none of it is a business rule.
 - An XLSX or Google Sheet is a Rincian Penawaran when its name says "penawaran"
   or "rincian", else an OE when its name says "OE" or "owner estimate". Any
   other workbook is not an input.
-- A Form A5's Vendor is the name the reader found on it. Without one, and for a
-  Rincian Penawaran, it is the file name without its extension, copy number and
-  the words above. When that names a Vendor already known (a Form A5 of the
-  folder or a Vendor of the Pengadaan) apart from a leading "PT" or "CV" and
-  letter case, the known spelling is used, so both files land on one card.
+- A Form A5's Vendor is the name the reader found on it; without one it has no
+  Vendor. A file name is never a Vendor: it can be anything.
+- A Rincian Penawaran's Vendor is the one known Vendor (a Form A5 of the folder
+  or a Vendor of the Pengadaan) a cell of the workbook names. When no known
+  Vendor or more than one is named, the Vendor reader looks for it (see
+  `checks`).
+- Two names are the same Vendor apart from a leading "PT" or "CV", punctuation
+  and letter case; the known spelling is used, so both files land on one card.
 """
 
 import re
@@ -24,10 +27,7 @@ from ..contracts import FileFormat, FileRole
 WORD = re.compile(r"[0-9A-Za-z]+")
 COPY_SUFFIX = re.compile(r"\s*\(\d+\)\s*$")
 EXTENSION = re.compile(r"\.(pdf|xlsx)$", re.IGNORECASE)
-# Words that say what the document is, not whose it is.
-DOCUMENT_WORDS = {"form", "formulir", "a5", "rincian", "penawaran", "harga"}
 LEGAL_FORMS = {"pt", "cv"}
-MAX_VENDOR = 200
 
 
 def _words(text: str) -> list[str]:
@@ -58,13 +58,17 @@ def _identity(name: str) -> tuple[str, ...]:
     return tuple(words)
 
 
-def vendor_from_name(name: str, known: Iterable[str]) -> str | None:
-    """The Vendor a file name points to, in a known spelling when there is one."""
-    words = [word for word in _words(_stem(name)) if word.lower() not in DOCUMENT_WORDS]
-    if not words:
+def vendor_in_cells(cells: Iterable[str], known: Iterable[str]) -> str | None:
+    """The one known Vendor a cell names, in its known spelling; None when no
+    cell names one or cells name more than one."""
+    by_identity: dict[tuple[str, ...], str] = {}
+    for name in known:
+        if _identity(name):
+            by_identity.setdefault(_identity(name), name.strip())
+    named = {_identity(cell) for cell in cells} & by_identity.keys()
+    if len(named) != 1:
         return None
-    derived = " ".join(words)[:MAX_VENDOR]
-    return match_known(derived, known)
+    return by_identity[named.pop()]
 
 
 def match_known(name: str, known: Iterable[str]) -> str:

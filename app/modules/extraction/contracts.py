@@ -140,6 +140,13 @@ class FormA5Provider(Protocol):
     async def extract(self, content: bytes) -> ProviderOutput: ...
 
 
+class VendorNameFinder(Protocol):
+    """Reads a Vendor's name out of a few lines of a Rincian Penawaran, or None.
+    Selected by server settings, never by a request."""
+
+    async def find_vendor(self, lines: list[str]) -> str | None: ...
+
+
 class ExtractionResult(BaseModel):
     """The outcome stored with a document. A failed run still lets the upload stand;
     it has no candidate, and the Evaluator types the figures."""
