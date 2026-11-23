@@ -51,6 +51,8 @@ T = TypeVar("T")
 
 # A folder with more items than this is not a Folder Pengadaan.
 MAX_ITEMS = 1000
+# Files read at the same time: each Form A5 waits on the reader for seconds.
+READ_AT_ONCE = 4
 CONTENT_TYPES = {
     "pdf": "application/pdf",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -176,11 +178,7 @@ class DriveChecks:
                     # its target is read again and compared below.
                     changes[item.id] = "CHANGED"
             items = [item for item in items if item.id in changes]
-        await self._progress(check_id, 0, len(items))
-        reads: list[_Read] = []
-        for index, item in enumerate(items, start=1):
-            reads.append(await self._read(client, item))
-            await self._progress(check_id, index, len(items))
+        reads = await self._read_all(check_id, client, items)
         # The version a later "Periksa lagi" compares with: a shortcut's target's.
         versions = {item.id: item.version for item in listed}
         for read in reads:
@@ -210,6 +208,34 @@ class DriveChecks:
         )
         if not stored:
             raise Cancelled()
+
+    async def _read_all(
+        self, check_id: uuid.UUID, client: DriveClient, items: list[DriveItem]
+    ) -> list[_Read]:
+        """Reads up to READ_AT_ONCE files at the same time; the answer keeps
+        the folder's order. One failure, or Batal, stops the other reads."""
+        total = len(items)
+        await self._progress(check_id, 0, total)
+        limit = asyncio.Semaphore(READ_AT_ONCE)
+        # Progress is written one at a time, so the count never goes back.
+        recording = asyncio.Lock()
+        done = 0
+
+        async def read_one(item: DriveItem) -> _Read:
+            nonlocal done
+            async with limit:
+                read = await self._read(client, item)
+            async with recording:
+                done += 1
+                await self._progress(check_id, done, total)
+            return read
+
+        try:
+            async with asyncio.TaskGroup() as group:
+                tasks = [group.create_task(read_one(item)) for item in items]
+        except ExceptionGroup as failed:
+            raise failed.exceptions[0] from None
+        return [task.result() for task in tasks]
 
     async def _read(self, client: DriveClient, item: DriveItem) -> _Read:
         read = _Read(item)

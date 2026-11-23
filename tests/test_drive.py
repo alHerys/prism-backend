@@ -820,3 +820,66 @@ def test_periksa_lagi_sees_a_new_version_behind_a_shortcut(
     assert [(f["id"], f["change"], f["version"]) for f in again["files"]] == [
         ("f-short", "CHANGED", "2")
     ]
+
+
+# --- reading several files at once -------------------------------------------
+
+
+class CrowdReader(NamedReader):
+    """Counts how many Form A5 are being read at the same moment; a reading
+    waits until `crowd` of them are underway, and fails if that never comes."""
+
+    def __init__(self, crowd: int):
+        super().__init__()
+        self.crowd = crowd
+        self.reading = 0
+        self.most = 0
+        self._together = asyncio.Event()
+
+    async def extract(self, content: bytes) -> ProviderOutput:
+        self.reading += 1
+        self.most = max(self.most, self.reading)
+        if self.reading >= self.crowd:
+            self._together.set()
+        try:
+            await asyncio.wait_for(self._together.wait(), timeout=2)
+        except TimeoutError:
+            raise ExtractionFailed("UNSUPPORTED_LAYOUT") from None
+        else:
+            await asyncio.sleep(0.05)
+            return await super().extract(content)
+        finally:
+            self.reading -= 1
+
+
+def crowd_folder(drive, reader, count):
+    for number in range(1, count + 1):
+        vendor = f"PT Vendor Fiktif {number}"
+        drive.file(
+            "folder-a",
+            f"f-a5-{number}",
+            f"Form-A5-Vendor-{number}.pdf",
+            PDF_MIME,
+            reader.knows(a5(vendor), vendor),
+        )
+
+
+@pytest.mark.parametrize("reader", [CrowdReader(crowd=2)])
+def test_a_check_reads_several_form_a5_at_once(first, procurement, drive, reader):
+    crowd_folder(drive, reader, 2)
+    answer = check(first, procurement)
+    assert answer["status"] == "READY", answer
+    files = by_name(answer)
+    assert files["Form-A5-Vendor-1.pdf"]["vendor_name"] == "PT Vendor Fiktif 1"
+    assert files["Form-A5-Vendor-2.pdf"]["vendor_name"] == "PT Vendor Fiktif 2"
+
+
+@pytest.mark.parametrize("reader", [CrowdReader(crowd=4)])
+def test_a_check_reads_at_most_four_files_at_once(first, procurement, drive, reader):
+    crowd_folder(drive, reader, 6)
+    answer = check(first, procurement)
+    assert answer["status"] == "READY", answer
+    assert reader.most == 4
+    assert [f["vendor_name"] for f in answer["files"]] == [
+        f"PT Vendor Fiktif {number}" for number in range(1, 7)
+    ]
