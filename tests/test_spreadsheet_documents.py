@@ -252,7 +252,7 @@ def test_a_rincian_penawaran_belongs_to_a_vendor_of_the_pengadaan(first, owner):
     assert code(upload(first, procurement_id, role="VENDOR_BID")) == (
         "INVALID_DOCUMENT_ROLE"
     )
-    other = first.post("/api/procurements", json={**PROCUREMENT, "number": "X-2"})
+    other = first.post("/api/procurements", json=PROCUREMENT)
     stranger = first.post(
         f"/api/procurements/{other.json()['id']}/vendors", json={"name": "PT Dua"}
     ).json()

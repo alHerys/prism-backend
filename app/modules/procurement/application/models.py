@@ -46,8 +46,9 @@ class ProcurementDetail:
 
 @dataclass(frozen=True)
 class NewProcurement:
+    """What the Evaluator types; the server numbers the Pengadaan."""
+
     name: str
-    number: str
     function_name: str
     category: str | None
 

@@ -112,8 +112,8 @@ def second(application, session_for):
         yield client
 
 
-def new_procurement(client, number="PRC-2026-301", name="Perbaikan Dermaga Uji"):
-    body = {**PROCUREMENT, "number": number, "name": name}
+def new_procurement(client, name="Perbaikan Dermaga Uji"):
+    body = {**PROCUREMENT, "name": name}
     return client.post("/api/procurements", json=body).json()["id"]
 
 
@@ -551,7 +551,7 @@ def test_a_folder_used_by_another_pengadaan_is_reported(
     standard_folder(drive, reader)
     taken = check(first, procurement)
     take(first, taken["check_id"])
-    other = new_procurement(first, "PRC-2026-302", "Pengadaan Lain Uji")
+    other = new_procurement(first, "Pengadaan Lain Uji")
     answer = check(first, other)
     assert answer["used_by"] == [
         {"procurement_id": procurement, "name": "Perbaikan Dermaga Uji"}
@@ -705,7 +705,7 @@ def test_a_drive_file_upload_needs_the_bytes_the_browser_read(
     file = by_name(answer)["OE-Perbaikan-Dermaga.xlsx"]
     wrong = save_sheet(first, procurement, file, sha="0" * 64)
     assert (wrong.status_code, code(wrong)) == (409, "DRIVE_FILE_MISMATCH")
-    other = new_procurement(first, "PRC-2026-303", "Pengadaan Lain")
+    other = new_procurement(first, "Pengadaan Lain")
     elsewhere = save_sheet(first, other, file)
     assert code(elsewhere) == "DRIVE_FILE_MISMATCH"
     both = first.post(

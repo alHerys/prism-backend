@@ -245,7 +245,8 @@ def test_the_frozen_copy_names_every_input(first, procurement):
     prefs = preferences(first, procurement, 0, "0.25", "0.075")
     result = evaluate(first, procurement, prefs["revision"], selection(document)).json()
     snapshot = result["snapshot"]
-    assert snapshot["procurement"]["number"] == PROCUREMENT["number"]
+    created = first.get(f"/api/procurements/{procurement}").json()
+    assert snapshot["procurement"]["number"] == created["number"]
     assert snapshot["preferences"]["revision"] == 1
     assert snapshot["preferences"]["preferensi_barang"] == "0.25"
     assert snapshot["preferences"]["confirmed_by"]["name"] == "Dewi Evaluator"
@@ -412,9 +413,7 @@ def test_only_current_confirmed_form_a5_are_calculated(first, procurement):
     response = evaluate(first, procurement, prefs["revision"], selection(replaced))
     assert (response.status_code, code(response)) == (409, "DOCUMENT_REPLACED")
 
-    elsewhere = first.post(
-        "/api/procurements", json={**PROCUREMENT, "number": "PRC-2026-999"}
-    ).json()["id"]
+    elsewhere = first.post("/api/procurements", json=PROCUREMENT).json()["id"]
     other_prefs = preferences(first, elsewhere, 0, "0.25", "0.075")
     response = evaluate(first, elsewhere, other_prefs["revision"], selection(replaced))
     assert (response.status_code, code(response)) == (404, "DOCUMENT_NOT_FOUND")

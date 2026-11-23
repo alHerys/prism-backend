@@ -25,7 +25,6 @@ from tests.test_local_form_a5_parser import synthetic_pdf
 HTTPS = "https://testserver"
 PROCUREMENT = {
     "name": "Pengecatan Tangki Timbun",
-    "number": "PRC-2026-101",
     "function_name": "Asset Operation Kalimantan",
     "category": "Jasa",
 }
@@ -359,9 +358,7 @@ def test_the_ten_mib_limit_is_the_default():
 
 def test_owner_is_checked_against_procurement_and_vendor_tables(first, owner):
     procurement_id, vendor_id = owner
-    other = first.post(
-        "/api/procurements", json={**PROCUREMENT, "number": "PRC-2026-102"}
-    ).json()
+    other = first.post("/api/procurements", json=PROCUREMENT).json()
     unknown = str(uuid.uuid4())
 
     assert (
