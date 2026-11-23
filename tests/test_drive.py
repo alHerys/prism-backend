@@ -919,9 +919,6 @@ def test_skipping_a_form_a5_skips_it_and_its_rincian_penawaran(
     skip = f"/api/drive/batches/{batch_id}/items/f-a5-karang/skip"
     assert first.post(skip).status_code == 204
     assert first.post(skip).status_code == 204
-    assert code(
-        first.post(f"/api/drive/batches/{batch_id}/items/f-bid-karang/skip")
-    ) == ("DRIVE_ITEM_NOT_SKIPPABLE")
     statuses = [i["status"] for i in overview(second)["batches"][0]["items"]]
     assert statuses == ["READY", "SKIPPED", "READY"]
     # Only the OE is left; finishing it closes the batch.
@@ -930,6 +927,22 @@ def test_skipping_a_form_a5_skips_it_and_its_rincian_penawaran(
     later = check(first, procurement)
     response = take(first, later["check_id"])
     assert response.status_code == 201, response.text
+
+
+def test_buang_semua_skips_an_oe_and_a_rincian_penawaran_too(
+    first, second, procurement, drive, reader
+):
+    standard_folder(drive, reader)
+    answer = check(first, procurement)
+    batch_id = take(first, answer["check_id"]).json()["batch_id"]
+    for file_id in ("f-oe", "f-bid-karang", "f-a5-karang"):
+        skip = f"/api/drive/batches/{batch_id}/items/{file_id}/skip"
+        assert first.post(skip).status_code == 204
+    statuses = [i["status"] for i in overview(second)["batches"][0]["items"]]
+    assert statuses == ["SKIPPED", "SKIPPED", "SKIPPED"]
+    # Nothing is left, so the batch is closed and the folder can be taken again.
+    later = check(first, procurement)
+    assert take(first, later["check_id"]).status_code == 201
 
 
 def test_periksa_lagi_reads_only_new_or_changed_files(

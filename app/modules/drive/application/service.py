@@ -456,12 +456,11 @@ def take(
 
 
 def skip(db: Session, account: Account, take_id: uuid.UUID, drive_file_id: str) -> None:
-    """ "Lewati dokumen" on a Form A5 of a batch; saying it again changes nothing."""
+    """ "Lewati dokumen" on a Form A5, or "Buang semua" on any document of a
+    batch; saying it again changes nothing."""
     item = db.get(DriveTakeItemRow, (take_id, drive_file_id), with_for_update=True)
     if item is None:
         raise DriveError("DRIVE_ITEM_NOT_FOUND", 404)
-    if item.role != "FORM_A5":
-        raise DriveError("DRIVE_ITEM_NOT_SKIPPABLE")
     if item.skipped_at is not None:
         return
     state, _ = _item_states(db, [item])[(take_id, drive_file_id)]
