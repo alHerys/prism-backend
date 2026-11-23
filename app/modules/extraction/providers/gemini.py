@@ -27,6 +27,7 @@ import random
 import re
 import time
 from collections.abc import Awaitable, Callable
+from decimal import Decimal
 from typing import Any, TypeVar
 
 import httpx
@@ -191,12 +192,38 @@ def _amount(cell: Any) -> Evidence:
     return evidence
 
 
+FILLED = "Dihitung dari c = a + b"
+
+
 def _row(raw: Any) -> dict[str, Evidence]:
+    """Dalam Negeri (a), Luar Negeri (b) and Total (c) of one line. Form A5 prints
+    c = a + b over these columns, so one cell that could not be read, often a
+    "-" read as nothing, is that sum worked back (Hery, 24 November 2026)."""
     if not isinstance(raw, dict):
         raise _Unreadable
-    return {
-        column: _amount(raw.get(column)) for column in ("domestic", "foreign", "total")
+    cells = {
+        column: _figure(raw.get(column)) for column in ("domestic", "foreign", "total")
     }
+    missing = [column for column, cell in cells.items() if cell.value is None]
+    if not missing:
+        return cells
+    if len(missing) > 1:
+        raise _Unreadable
+
+    def read(column: str) -> Decimal:
+        return Decimal(cells[column].value or "0")
+
+    if missing == ["total"]:
+        value = read("domestic") + read("foreign")
+    else:
+        other = "foreign" if missing == ["domestic"] else "domestic"
+        value = read("total") - read(other)
+    if value < 0:
+        raise _Unreadable
+    cells[missing[0]] = Evidence(
+        value=format(value.normalize(), "f"), quote=FILLED, page=None
+    )
+    return cells
 
 
 def _lines(raw: Any) -> list[dict[str, Any]]:

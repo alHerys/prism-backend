@@ -206,11 +206,13 @@ def test_a_reply_without_the_table_keeps_the_five_figures_without_warning():
         {**reply_table(), "printed": None},
         {
             **reply_table(),
-            "goods": [{"name": "Material", **row("abc", "1", "1")}],
+            "goods": [{"name": "Material", **row("abc", None, "1")}],
         },
         {**reply_table(), "goods": [{"name": "", **row("1", "1", "2")}]},
         {**reply_table(), "goods": [{"name": "A\x00B", **row("1", "1", "2")}]},
-        {**reply_table(), "goods": [{"name": "Material", **row(None, "1", "1")}]},
+        {**reply_table(), "goods": [{"name": "Material", **row(None, "1", "-ot")}]},
+        # Filled from c = a + b, Dalam Negeri would be below zero.
+        {**reply_table(), "goods": [{"name": "Material", **row(None, "5", "2")}]},
         {
             **reply_table(),
             "printed": {**reply_table()["printed"], "offer_total": cell("52%")},
@@ -225,6 +227,29 @@ def test_a_table_that_is_not_shaped_like_form_a5_is_dropped_with_a_warning(table
     # The five figures stay.
     assert output.candidate.hpb.value == "3800000000"
     assert output.candidate.tkdn_barang.value == "0.52"
+
+
+@pytest.mark.parametrize(
+    ("printed", "expected"),
+    [
+        # A real Form A5 prints "-" as Luar Negeri; the reader saw nothing or "_".
+        (("312,960,000", None, "312,960,000"), ("312960000", "0", "312960000")),
+        (("312,960,000", "_", "312,960,000"), ("312960000", "0", "312960000")),
+        ((None, "76,724,509", "196,311,272"), ("119586763", "76724509", "196311272")),
+        (("119,586,763", "76,724,509", "-ot"), ("119586763", "76724509", "196311272")),
+    ],
+)
+def test_one_unread_cell_of_a_line_is_filled_from_c_equals_a_plus_b(printed, expected):
+    table = reply_table()
+    table["services"] = [{"name": "Biaya Manajemen Proyek", **row(*printed)}]
+    output = translate(reply(komponen_biaya=table))
+    assert output.warnings == ()
+    (line,) = output.candidate.komponen_biaya.services
+    assert (line.domestic.value, line.foreign.value, line.total.value) == expected
+    filled = [
+        cell for cell in (line.domestic, line.foreign, line.total) if cell.page is None
+    ]
+    assert [cell.quote for cell in filled] == ["Dihitung dari c = a + b"]
 
 
 def test_a_figure_that_is_not_a_number_keeps_its_quote_and_warns():
