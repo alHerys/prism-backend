@@ -26,6 +26,8 @@ from app.modules.accounts.api.router import (
 from app.modules.accounts.api.router import router as accounts_router
 from app.modules.accounts.application.service import AccountService
 from app.modules.activity.api.router import router as activity_router
+from app.modules.bank_data_oe.api.router import install_error_handler as bank_errors
+from app.modules.bank_data_oe.api.router import router as bank_router
 from app.modules.documents.api.router import router as documents_router
 from app.modules.documents.api.spreadsheet_router import router as spreadsheet_router
 from app.modules.documents.api.stored_router import router as stored_documents_router
@@ -267,6 +269,8 @@ def create_app(
             },
         )
 
+    bank_errors(application)
+
     @application.exception_handler(RevisionConflict)
     async def revision_conflict(request, exc):
         return JSONResponse(
@@ -301,6 +305,7 @@ def create_app(
     application.include_router(stored_hea_router, prefix=API_PREFIX)
     application.include_router(drive_router, prefix=API_PREFIX)
     application.include_router(stored_price_router, prefix=API_PREFIX)
+    application.include_router(bank_router, prefix=API_PREFIX)
     application.include_router(a5_intake_router, prefix=API_PREFIX)
     application.include_router(pd_router, prefix=API_PREFIX)
     application.add_middleware(BoundedJSONCommands)

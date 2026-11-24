@@ -331,6 +331,48 @@ key, document text or figures. The older `/api/documents/procurements/...` route
 in-memory documents for the older HEA and Harga Timpang routes and are not used
 by the frontend.
 
+## Bank Data OE
+
+OE Historis, Referensi Historis and Bantuan Estimasi (Kalkulator OE). An OE
+Historis belongs to no Pengadaan. Money is decimal text; an empty price is
+`null`.
+
+| Route | Answer |
+| --- | --- |
+| `POST /api/bank/historical-documents` `{"filename","content","sheet"}` | `201` with the OE Historis as a Draft and its `items`. `content` is the XLSX in base64, `sheet` the browser's reading of the OE table (as for an OE Pengadaan, with its kop as `heading`). Contents already in Bank Data OE, as an OE Historis or a confirmed current OE Pengadaan, are refused `409 ALREADY_IN_BANK` ("Sudah ada") |
+| `GET /api/bank/historical-documents` | `{"items":[...]}`, newest upload first |
+| `GET /api/bank/historical-documents/{id}` | The OE Historis with `items`: each Item Pekerjaan with a Satuan (`description`, `unit`, `material`, `services`, `location`) |
+| `GET /api/bank/historical-documents/{id}/content` | The original XLSX |
+| `PUT /api/bank/historical-documents/{id}/metadata` `{"expected_revision","function_name","period"}` | One of the 15 Fungsi (`FUNGSI_UNKNOWN`) and a four-digit year (`INVALID_PERIOD`). A change makes it a Draft again and takes its references out until it is published again |
+| `POST /api/bank/historical-documents/{id}/confirmation` `{"expected_revision","acknowledged"}` | Draft to Terkonfirmasi; source warnings need `acknowledged` (`WARNING_REQUIRED`) |
+| `POST /api/bank/historical-documents/{id}/publication` `{"expected_revision"}` | Terkonfirmasi to Dipublikasikan: one Referensi Historis per Item Pekerjaan with a Satuan. Refused `METADATA_REQUIRED` without Fungsi and periode, `CONFIRMATION_REQUIRED` before confirmation, `409 ALREADY_PUBLISHED` |
+| `GET /api/bank/summary` | `{"reference_count","units":[...],"documents":{"draft","confirmed","published"}}` |
+| `POST /api/bank/estimate` `{"description","unit","quantity"}` | Bantuan Estimasi; nothing is saved. `{"references":[...],"material_unit_price","services_unit_price","unit_price","material_total","services_total","total"}`, figures `null` without a matching reference; `INVALID_QUANTITY` |
+
+An OE Historis is `{id, filename, byte_size, sha256, sheet_name, warnings,
+item_count, reference_count, function_name, period, status, revision,
+acknowledged, uploaded_at, uploaded_by, updated_at, updated_by, confirmed_at,
+confirmed_by, published_at, published_by}`; `status` is `DRAFT`, `CONFIRMED` or
+`PUBLISHED`, and the Fungsi starts as the one the kop names exactly, if any. A
+reference is `{id, source, document_id, document_name, procurement_id,
+function_name, period, description, unit, material, services, total,
+location}`, `source` `HISTORICAL_OE` or `PROCUREMENT_OE`, `total` the Harga
+Satuan Material + Jasa.
+
+The confirmed OE of every Pengadaan is in Bank Data OE without a Draft: its
+Item Pekerjaan with a Satuan, the Pengadaan's Fungsi, and the year (WIB) it was
+confirmed as periode. They are read from the current OE's confirmed rows, so a
+replaced OE leaves at once (its successor enters when confirmed) and a removed
+one is gone.
+
+A reference matches when its Satuan is exactly the one asked for and its
+uraian holds every typed word, ignoring case. Harga Satuan acuan Material and
+Jasa are each the middle value of the matching references (an empty price
+counts as 0; two middle values are averaged), the Harga Satuan acuan is their
+sum, and totals are Kuantitas × Harga Satuan, all `Decimal` with 50 significant
+digits and half-even rounding, as the frontend's decimal.js. Uploading,
+correcting, confirming and publishing record an Aktivitas of module `BANK`.
+
 ## Folder Pengadaan (Google Drive)
 
 data-contracts §19 and DEC-025. PRISM reads one Drive folder with a Google

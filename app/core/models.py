@@ -14,6 +14,7 @@ TABLE_MODULES: tuple[str, ...] = (
     "app.modules.hea.infrastructure.tables",
     "app.modules.drive.infrastructure.tables",
     "app.modules.price_deviation.infrastructure.tables",
+    "app.modules.bank_data_oe.infrastructure.tables",
 )
 
 

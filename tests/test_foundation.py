@@ -213,7 +213,7 @@ def test_migrations_reach_head_and_match_the_models(database):
         version = connection.execute(
             text("SELECT version_num FROM alembic_version")
         ).scalar_one()
-        assert version == "0009"
+        assert version == "0010"
         context = MigrationContext.configure(connection)
         assert compare_metadata(context, Base.metadata) == []
 

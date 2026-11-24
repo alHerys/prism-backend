@@ -106,6 +106,11 @@ class Sheet(_Strict):
     id: Annotated[str, Field(min_length=1, max_length=300)]
     name: Annotated[str, Field(min_length=1, max_length=300)]
     sourceSheet: Annotated[str, Field(min_length=1, max_length=300)] | None = None
+    # The text cells of an OE kop, above the table's title row, in reading order.
+    heading: (
+        Annotated[list[Annotated[str, Field(max_length=1000)]], Field(max_length=200)]
+        | None
+    ) = None
     rows: Annotated[list[Row], Field(min_length=1, max_length=MAX_ROWS)]
     warnings: Annotated[
         list[Annotated[str, Field(max_length=1000)]], Field(max_length=50)

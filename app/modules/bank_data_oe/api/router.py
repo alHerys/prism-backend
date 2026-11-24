@@ -1,0 +1,410 @@
+"""Bank Data OE over HTTP: OE Historis, Referensi Historis and Bantuan Estimasi.
+
+The upload is one JSON body holding the XLSX (base64) and the table the
+browser read from it, as for an OE Pengadaan; the body is bounded before it is
+decoded. Money travels as decimal text.
+"""
+
+import base64
+import binascii
+import json
+import uuid
+from datetime import datetime
+from decimal import Decimal
+from typing import Annotated, Any
+from urllib.parse import quote
+
+from fastapi import APIRouter, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
+
+from app.core.database import SessionDep
+from app.core.errors import ErrorResponse
+from app.core.json_ingress import JSONLimitError, inspect_json
+from app.modules.accounts.api.guard import CurrentAccount
+from app.modules.documents.api.spreadsheet_router import (
+    SHEET_DEPTH,
+    SHEET_TOKENS,
+    _filename,
+    _upload_limit,
+)
+from app.modules.documents.api.stored_router import read_bounded_body
+from app.modules.documents.contracts import DocumentError
+from app.modules.documents.infrastructure.validation import (
+    XLSX_MIME,
+    StructuralContentValidator,
+)
+from app.modules.documents.spreadsheet_contracts import Sheet
+
+from ..application import service
+from ..application.service import BankError
+from ..domain.estimate import plain, unit_total
+
+router = APIRouter(
+    prefix="/bank",
+    tags=["bank data oe"],
+    responses={
+        status: {"model": ErrorResponse} for status in (404, 409, 413, 415, 422, 503)
+    },
+)
+
+Revision = Annotated[int, Field(strict=True, ge=1)]
+
+
+def _money(value: Decimal | None) -> str | None:
+    return None if value is None else plain(value)
+
+
+class ActorOut(BaseModel):
+    account_id: uuid.UUID
+    name: str
+
+
+class HistoricalDocumentOut(BaseModel):
+    id: uuid.UUID
+    filename: str
+    byte_size: int
+    sha256: str
+    sheet_name: str
+    warnings: list[str]
+    # Item Pekerjaan with a Satuan, and the references published from them.
+    item_count: int
+    reference_count: int
+    function_name: str | None
+    period: str | None
+    # DRAFT (Draft), CONFIRMED (Terkonfirmasi), PUBLISHED (Dipublikasikan).
+    status: str
+    revision: int
+    acknowledged: bool
+    uploaded_at: datetime
+    uploaded_by: ActorOut
+    updated_at: datetime
+    updated_by: ActorOut
+    confirmed_at: datetime | None
+    confirmed_by: ActorOut | None
+    published_at: datetime | None
+    published_by: ActorOut | None
+
+
+class HistoricalItemOut(BaseModel):
+    description: str
+    unit: str
+    material: str | None
+    services: str | None
+    location: str
+
+
+class HistoricalDocumentDetailOut(HistoricalDocumentOut):
+    items: list[HistoricalItemOut]
+
+
+class HistoricalDocumentsOut(BaseModel):
+    items: list[HistoricalDocumentOut]
+
+
+def _actor(actor: service.Actor | None) -> dict | None:
+    return (
+        None if actor is None else {"account_id": actor.account_id, "name": actor.name}
+    )
+
+
+def _document_json(document: service.HistoricalDocument) -> dict:
+    return {
+        "id": document.id,
+        "filename": document.filename,
+        "byte_size": document.byte_size,
+        "sha256": document.sha256,
+        "sheet_name": document.sheet_name,
+        "warnings": list(document.warnings),
+        "item_count": document.item_count,
+        "reference_count": document.reference_count,
+        "function_name": document.function_name,
+        "period": document.period,
+        "status": document.status,
+        "revision": document.revision,
+        "acknowledged": document.acknowledged,
+        "uploaded_at": document.uploaded_at,
+        "uploaded_by": _actor(document.uploaded_by),
+        "updated_at": document.updated_at,
+        "updated_by": _actor(document.updated_by),
+        "confirmed_at": document.confirmed_at,
+        "confirmed_by": _actor(document.confirmed_by),
+        "published_at": document.published_at,
+        "published_by": _actor(document.published_by),
+    }
+
+
+def _detail(db, document_id: uuid.UUID) -> dict:
+    document, items = service.get_document(db, document_id)
+    return {
+        **_document_json(document),
+        "items": [
+            {
+                "description": item.description,
+                "unit": item.unit,
+                "material": _money(item.material),
+                "services": _money(item.services),
+                "location": item.location,
+            }
+            for item in items
+        ],
+    }
+
+
+class HistoricalUploadIn(BaseModel):
+    """`sheet` is the browser's `SpreadsheetSheet` of the OE table, with its
+    `heading` (kop) when read; `content` is the original XLSX, base64."""
+
+    model_config = ConfigDict(extra="forbid")
+    filename: Annotated[str, Field(max_length=1024)]
+    content: str
+    sheet: Sheet
+
+
+def _parse(body: bytes) -> tuple[HistoricalUploadIn, dict[str, Any]]:
+    try:
+        inspect_json(body, max_depth=SHEET_DEPTH, max_tokens=SHEET_TOKENS)
+    except JSONLimitError as exc:
+        raise DocumentError(exc.code, exc.status) from exc
+    try:
+        upload = HistoricalUploadIn.model_validate_json(body)
+    except ValidationError as exc:
+        raise DocumentError("INVALID_SHEET") from exc
+    return upload, json.loads(body)["sheet"]
+
+
+@router.post(
+    "/historical-documents",
+    status_code=201,
+    response_model=HistoricalDocumentDetailOut,
+)
+async def upload_historical(
+    request: Request, db: SessionDep, account: CurrentAccount
+) -> dict:
+    """Uploads an OE Historis with the table the browser read from it, as a
+    Draft. Contents already in Bank Data OE are refused `ALREADY_IN_BANK`."""
+    settings = request.app.state.settings
+    body = await read_bounded_body(request, _upload_limit(settings.max_upload_bytes))
+    upload, sheet = await run_in_threadpool(_parse, body)
+    name = _filename(upload.filename)
+    validator = StructuralContentValidator()
+    extension, content_type = validator.describe(name, XLSX_MIME)
+    if extension != "xlsx":
+        raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
+    try:
+        content = base64.b64decode(upload.content, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise DocumentError("DOCUMENT_UNREADABLE") from exc
+    if len(content) > settings.max_upload_bytes:
+        raise DocumentError("DOCUMENT_TOO_LARGE", 413)
+    await run_in_threadpool(validator.validate, content, "xlsx")
+    document_id = await run_in_threadpool(
+        service.upload,
+        db,
+        account,
+        request.app.state.original_files,
+        service.NewHistorical(
+            filename=name, content_type=content_type, content=content, sheet=sheet
+        ),
+    )
+    return _detail(db, document_id)
+
+
+@router.get("/historical-documents", response_model=HistoricalDocumentsOut)
+def list_historical(db: SessionDep) -> dict:
+    """Every OE Historis, newest upload first."""
+    return {"items": [_document_json(d) for d in service.list_documents(db)]}
+
+
+DOCUMENT = "/historical-documents/{document_id}"
+
+
+@router.get(DOCUMENT, response_model=HistoricalDocumentDetailOut)
+def read_historical(document_id: uuid.UUID, db: SessionDep) -> dict:
+    return _detail(db, document_id)
+
+
+@router.get(
+    DOCUMENT + "/content",
+    response_class=Response,
+    responses={200: {"content": {XLSX_MIME: {}}}},
+)
+def download_historical(
+    document_id: uuid.UUID, request: Request, db: SessionDep
+) -> Response:
+    row, content = service.read_original(
+        db, request.app.state.original_files, document_id
+    )
+    return Response(
+        content=content,
+        media_type=row.content_type,
+        headers={
+            "Content-Disposition": "inline; filename*=UTF-8''"
+            + quote(row.original_filename, safe=""),
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+class MetadataIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: Revision
+    function_name: Annotated[str, Field(max_length=200)]
+    period: Annotated[str, Field(max_length=16)]
+
+
+@router.put(DOCUMENT + "/metadata", response_model=HistoricalDocumentDetailOut)
+def set_metadata(
+    document_id: uuid.UUID, body: MetadataIn, db: SessionDep, account: CurrentAccount
+) -> dict:
+    """Sets the Fungsi (one of 15) and periode (four-digit year). A change makes
+    the OE Historis a Draft again."""
+    service.set_metadata(
+        db,
+        account,
+        document_id,
+        body.expected_revision,
+        body.function_name,
+        body.period,
+    )
+    return _detail(db, document_id)
+
+
+class ConfirmIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: Revision
+    acknowledged: bool
+
+
+@router.post(DOCUMENT + "/confirmation", response_model=HistoricalDocumentDetailOut)
+def confirm(
+    document_id: uuid.UUID, body: ConfirmIn, db: SessionDep, account: CurrentAccount
+) -> dict:
+    service.confirm(db, account, document_id, body.expected_revision, body.acknowledged)
+    return _detail(db, document_id)
+
+
+class PublishIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: Revision
+
+
+@router.post(DOCUMENT + "/publication", response_model=HistoricalDocumentDetailOut)
+def publish(
+    document_id: uuid.UUID, body: PublishIn, db: SessionDep, account: CurrentAccount
+) -> dict:
+    """Publishes a confirmed OE Historis whose Fungsi and periode are set."""
+    service.publish(db, account, document_id, body.expected_revision)
+    return _detail(db, document_id)
+
+
+class SummaryOut(BaseModel):
+    reference_count: int
+    # Every Satuan of the Referensi Historis, for the Satuan choices.
+    units: list[str]
+    # OE Historis by status.
+    documents: dict[str, int]
+
+
+@router.get("/summary", response_model=SummaryOut)
+def read_summary(db: SessionDep) -> dict:
+    found = service.summary(db)
+    return {
+        "reference_count": found.reference_count,
+        "units": list(found.units),
+        "documents": {
+            "draft": found.draft,
+            "confirmed": found.confirmed,
+            "published": found.published,
+        },
+    }
+
+
+class ReferenceOut(BaseModel):
+    id: str
+    # HISTORICAL_OE or PROCUREMENT_OE.
+    source: str
+    document_id: uuid.UUID
+    document_name: str
+    procurement_id: uuid.UUID | None
+    function_name: str
+    period: str
+    description: str
+    unit: str
+    material: str | None
+    services: str | None
+    # Harga Satuan per Satuan: Material + Jasa, an empty price counted as 0.
+    total: str
+    location: str
+
+
+def _reference_json(ref: service.HistoricalReference) -> dict:
+    return {
+        "id": ref.id,
+        "source": ref.source,
+        "document_id": ref.document_id,
+        "document_name": ref.document_name,
+        "procurement_id": ref.procurement_id,
+        "function_name": ref.function_name,
+        "period": ref.period,
+        "description": ref.description,
+        "unit": ref.unit,
+        "material": _money(ref.material),
+        "services": _money(ref.services),
+        "total": plain(unit_total(ref.material, ref.services)),
+        "location": ref.location,
+    }
+
+
+class EstimateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    description: Annotated[str, Field(max_length=5000)]
+    unit: Annotated[str, Field(max_length=1000)]
+    # Decimal text, such as 10 or 2.5.
+    quantity: Annotated[str, Field(max_length=80)]
+
+
+class EstimateOut(BaseModel):
+    """Figures are decimal text, or null when no reference matches."""
+
+    references: list[ReferenceOut]
+    material_unit_price: str | None
+    services_unit_price: str | None
+    unit_price: str | None
+    material_total: str | None
+    services_total: str | None
+    total: str | None
+
+
+@router.post("/estimate", response_model=EstimateOut)
+def estimate(body: EstimateIn, db: SessionDep) -> dict:
+    """Bantuan Estimasi for one Item Pekerjaan. Nothing is saved."""
+    result = service.estimate(db, body.description, body.unit, body.quantity)
+    e = result.estimate
+    return {
+        "references": [_reference_json(r) for r in result.references],
+        "material_unit_price": _money(e.material_unit_price),
+        "services_unit_price": _money(e.services_unit_price),
+        "unit_price": _money(e.unit_price),
+        "material_total": _money(e.material_total),
+        "services_total": _money(e.services_total),
+        "total": _money(e.total),
+    }
+
+
+def install_error_handler(application) -> None:
+    from fastapi.responses import JSONResponse
+
+    @application.exception_handler(BankError)
+    async def bank_error(request, exc):
+        return JSONResponse(
+            status_code=exc.status,
+            content={
+                "error": {
+                    "code": exc.code,
+                    "message": "The Bank Data OE command was rejected.",
+                    "issues": [],
+                }
+            },
+        )

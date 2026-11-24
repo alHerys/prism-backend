@@ -39,6 +39,14 @@ PROCUREMENT_COMMANDS = (
     ("POST", re.compile(r"^/api/procurements/[^/]+/hea/evaluations$")),
 )
 
+# Bank Data OE; the OE Historis upload bounds its own, larger body.
+BANK_COMMANDS = (
+    ("PUT", re.compile(r"^/api/bank/historical-documents/[^/]+/metadata$")),
+    ("POST", re.compile(r"^/api/bank/historical-documents/[^/]+/confirmation$")),
+    ("POST", re.compile(r"^/api/bank/historical-documents/[^/]+/publication$")),
+    ("POST", re.compile(r"^/api/bank/estimate$")),
+)
+
 HEA_COMMANDS = (
     ("POST", re.compile(r"^/api/hea/procurements$")),
     ("POST", re.compile(r"^/api/hea/procurements/[^/]+/vendors$")),
@@ -53,7 +61,7 @@ HEA_COMMANDS = (
 def is_json_command(scope):
     return is_pd_json_command(scope) or any(
         scope["method"] == method and pattern.fullmatch(scope["path"]) is not None
-        for method, pattern in (*HEA_COMMANDS, *PROCUREMENT_COMMANDS)
+        for method, pattern in (*HEA_COMMANDS, *PROCUREMENT_COMMANDS, *BANK_COMMANDS)
     )
 
 
