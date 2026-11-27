@@ -398,6 +398,42 @@ OE upload of that Pengadaan, manual or from its Drive folder, is refused `409
 OE_WORKSPACE_DRAFT`. Deleting a Draft (`REMOVED`) and Selesaikan OE
 (`COMPLETED`) record an Aktivitas of module `BANK`.
 
+### OE Historis from a Drive folder
+
+DEC-027. The folder is read as a Folder Pengadaan is (below): the same link
+rules and codes, progress, Batal, time limit, Google Sheets export and file
+checks, through the same service account. There is no Pengadaan and the pasted
+link is not kept; only the folder's own files are read.
+
+| Route | Answer |
+| --- | --- |
+| `POST /api/bank/drive/checks` `{"link"}` | `202`, the check: `{status: RUNNING, check_id, progress: {read, total}}` or `{status: FAILED, error_code}` |
+| `GET /api/bank/drive/checks/{check_id}` | The check while it runs, then `{status: READY, check_id, folder: {id, name, url}, files}` or `{status: FAILED, error_code}`; `404 DRIVE_CHECK_NOT_FOUND` |
+| `DELETE /api/bank/drive/checks/{check_id}` | `204`; Batal: the check stops, nothing of it can be taken |
+| `POST /api/bank/drive/takes` `{"check_id","files":[{"id","sha256","sheet"}]}` | `201 {"items":[...]}`, one Draft OE Historis per OE, all or nothing |
+
+`files` are FolderFile entries as for a Folder Pengadaan. An XLSX or Google
+Sheet whose name makes it an OE (`app/modules/drive/domain/guess.py`) is
+downloaded and has role `OE`; `total` counts those. Every other file is
+answered without being downloaded: a PDF or workbook `NOT_INPUT` (with its
+role candidate), a subfolder `SUBFOLDER`, another format `UNSUPPORTED_FORMAT`.
+An OE whose contents are an OE Historis or a confirmed current OE Pengadaan
+already is `already_present: true` ("Sudah ada"); a second copy of the same
+contents is `DUPLICATE` ("Berkas kembar"). Readable OE keep their bytes at
+`source_url` (`/api/drive/files/{id}/content`).
+
+Ambil berkas takes the OE the preview takes (role `OE`, no `problem`, not
+`already_present`): `files` names exactly those, each with the SHA-256 of the
+bytes the browser read at `source_url` and the table it read from them, with
+its kop as `heading`. Each becomes a Draft from the kept bytes, named as on
+Drive with `.xlsx`, its Fungsi from the kop as for an upload, and records an
+Aktivitas (`BANK`, `UPLOADED`, "… diambil dari Folder Drive"). Refusals:
+`409 DRIVE_CHECK_NOT_READY` (running, failed or cancelled), `422
+NOTHING_TO_TAKE`, `422 DRIVE_TAKE_MISMATCH` (`files` is not exactly the taken
+OE), `409 DRIVE_FILE_MISMATCH` (another SHA-256), `422 INVALID_SHEET`, and `409
+ALREADY_IN_BANK` when one of them entered Bank Data OE since the check: then
+nothing is taken, and checking the folder again marks it "Sudah ada".
+
 ## Folder Pengadaan (Google Drive)
 
 data-contracts §19 and DEC-025. PRISM reads one Drive folder with a Google

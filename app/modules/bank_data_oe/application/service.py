@@ -382,12 +382,11 @@ def _lock_uploads(db: Session) -> None:
     db.execute(select(func.pg_advisory_xact_lock(0x42414E4B)))
 
 
-def upload(
+def _add_draft(
     db: Session, account: Account, files: OriginalFiles, new: NewHistorical
 ) -> uuid.UUID:
-    """Stores the file and its table as a Draft; returns its id."""
+    """Stores one file and its table as a Draft; the caller holds the lock."""
     sha256 = hashlib.sha256(new.content).hexdigest()
-    _lock_uploads(db)
     if _already_in_bank(db, sha256):
         raise BankError("ALREADY_IN_BANK", 409)
     document_id = uuid.uuid4()
@@ -424,6 +423,15 @@ def upload(
         )
     )
     db.flush()
+    return document_id
+
+
+def upload(
+    db: Session, account: Account, files: OriginalFiles, new: NewHistorical
+) -> uuid.UUID:
+    """Stores the file and its table as a Draft; returns its id."""
+    _lock_uploads(db)
+    document_id = _add_draft(db, account, files, new)
     activity.record(
         db,
         account,
@@ -433,6 +441,32 @@ def upload(
         details={"document_id": str(document_id)},
     )
     return document_id
+
+
+def take_from_folder(
+    db: Session, account: Account, files: OriginalFiles, drafts: list[NewHistorical]
+) -> list[uuid.UUID]:
+    """Each OE taken from a Drive folder becomes one Draft, all or nothing:
+    one whose contents entered Bank Data OE since the check fails them all."""
+    _lock_uploads(db)
+    taken = []
+    for new in drafts:
+        document_id = _add_draft(db, account, files, new)
+        activity.record(
+            db,
+            account,
+            module="BANK",
+            type="UPLOADED",
+            summary=f"{new.filename} diambil dari Folder Drive",
+            details={"document_id": str(document_id), "source": "DRIVE"},
+        )
+        taken.append(document_id)
+    return taken
+
+
+def in_bank(db: Session, hashes: Iterable[str]) -> set[str]:
+    """The contents among `hashes` that Bank Data OE has already ("Sudah ada")."""
+    return {sha256 for sha256 in set(hashes) if _already_in_bank(db, sha256)}
 
 
 def _touch(row: HistoricalOERow, account: Account, now: datetime) -> None:
