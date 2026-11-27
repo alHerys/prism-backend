@@ -37,9 +37,10 @@ def _one_of(column: str, values: tuple[str, ...]) -> str:
 
 
 class DriveCheckRow(Base):
-    """One "Periksa folder" of one Pengadaan. `read_count`/`total_count` and
-    `heartbeat_at` move while it runs, so any server process can report its
-    progress and tell a check whose process died."""
+    """One "Periksa folder" of one Pengadaan, or of OE Historis for Bank Data
+    OE: no Pengadaan, and the pasted link is not kept. `read_count`/
+    `total_count` and `heartbeat_at` move while it runs, so any server process
+    can report its progress and tell a check whose process died."""
 
     __tablename__ = "drive_checks"
     __table_args__ = (
@@ -48,14 +49,20 @@ class DriveCheckRow(Base):
             "(status = 'FAILED') = (error_code IS NOT NULL)", name="error_code"
         ),
         CheckConstraint("read_count >= 0 AND total_count >= 0", name="progress"),
+        CheckConstraint(
+            "(procurement_id IS NULL) = (link IS NULL) AND "
+            "(procurement_id IS NOT NULL OR since_take_id IS NULL)",
+            name="scope",
+        ),
         Index("ix_drive_checks_procurement_id", "procurement_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    procurement_id: Mapped[uuid.UUID] = mapped_column(
+    # None for a check of OE Historis.
+    procurement_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("procurements.id", ondelete="RESTRICT")
     )
-    link: Mapped[str] = mapped_column(String(2000))
+    link: Mapped[str | None] = mapped_column(String(2000))
     # "Periksa lagi": only files new or changed since this pengambilan.
     since_take_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     status: Mapped[str] = mapped_column(String(16))
@@ -96,7 +103,8 @@ class DriveFileRow(Base):
     check_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("drive_checks.id", ondelete="RESTRICT")
     )
-    procurement_id: Mapped[uuid.UUID] = mapped_column(
+    # None for a file of OE Historis.
+    procurement_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("procurements.id", ondelete="RESTRICT")
     )
     # Drive's file ID; opaque text from Google.

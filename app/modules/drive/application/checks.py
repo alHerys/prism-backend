@@ -15,7 +15,7 @@ import io
 import logging
 import uuid
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
@@ -105,9 +105,14 @@ class DriveChecks:
         baseline: Baseline | None,
         procurement_id: uuid.UUID,
     ) -> None:
-        task = asyncio.get_running_loop().create_task(
-            self.run(check_id, target, baseline, procurement_id)
+        self.start_work(
+            check_id, self._check(check_id, target, baseline, procurement_id)
         )
+
+    def start_work(self, check_id: uuid.UUID, work: Coroutine[Any, Any, None]) -> None:
+        """Runs `work`, the reading of one check, as a task of this process:
+        Batal and shutdown reach it, and whatever stops it early is recorded."""
+        task = asyncio.get_running_loop().create_task(self._guard(check_id, work))
         self.tasks[check_id] = task
         task.add_done_callback(lambda _: self.tasks.pop(check_id, None))
 
@@ -124,16 +129,12 @@ class DriveChecks:
         if running:
             await asyncio.wait(running, timeout=5)
 
-    async def run(
-        self,
-        check_id: uuid.UUID,
-        target: FolderTarget,
-        baseline: Baseline | None,
-        procurement_id: uuid.UUID,
+    async def _guard(
+        self, check_id: uuid.UUID, work: Coroutine[Any, Any, None]
     ) -> None:
         try:
             async with asyncio.timeout(self.check_seconds):
-                await self._check(check_id, target, baseline, procurement_id)
+                await work
         except Cancelled:
             # Batal already marked it; nothing was answered.
             return
@@ -171,8 +172,8 @@ class DriveChecks:
         client = self.client
         if client is None:
             raise CheckFailed("CHECK_INTERRUPTED")
-        folder = await _folder(client, target)
-        items = await _children(client, folder)
+        folder = await open_folder(client, target)
+        items = await list_children(client, folder)
         if not items:
             raise CheckFailed("FOLDER_EMPTY")
         listed = items
@@ -187,7 +188,7 @@ class DriveChecks:
                     # its target is read again and compared below.
                     changes[item.id] = "CHANGED"
             items = [item for item in items if item.id in changes]
-        reads = await self._read_all(check_id, client, items)
+        reads = await self.read_all(check_id, client, items)
         # The version a later "Periksa lagi" compares with: a shortcut's target's.
         versions = {item.id: item.version for item in listed}
         for read in reads:
@@ -220,7 +221,7 @@ class DriveChecks:
             raise Cancelled()
 
     async def _bid_vendors(
-        self, reads: list[_Read], present: service.Presence
+        self, reads: list[FileRead], present: service.Presence
     ) -> dict[str, str | None]:
         """The Vendor of each readable Rincian Penawaran, by file ID."""
         known = [
@@ -262,9 +263,9 @@ class DriveChecks:
                 return found.strip()
         return None
 
-    async def _read_all(
+    async def read_all(
         self, check_id: uuid.UUID, client: DriveClient, items: list[DriveItem]
-    ) -> list[_Read]:
+    ) -> list[FileRead]:
         """Reads up to READ_AT_ONCE files at the same time; the answer keeps
         the folder's order. One failure, or Batal, stops the other reads."""
         total = len(items)
@@ -274,10 +275,10 @@ class DriveChecks:
         recording = asyncio.Lock()
         done = 0
 
-        async def read_one(item: DriveItem) -> _Read:
+        async def read_one(item: DriveItem) -> FileRead:
             nonlocal done
             async with limit:
-                read = await self._read(client, item)
+                read = await self.read_item(client, item)
             async with recording:
                 done += 1
                 await self._progress(check_id, done, total)
@@ -290,8 +291,8 @@ class DriveChecks:
             raise failed.exceptions[0] from None
         return [task.result() for task in tasks]
 
-    async def _read(self, client: DriveClient, item: DriveItem) -> _Read:
-        read = _Read(item)
+    async def read_item(self, client: DriveClient, item: DriveItem) -> FileRead:
+        read = FileRead(item)
         source = item
         if item.mime_type == SHORTCUT_MIME:
             assert item.shortcut is not None
@@ -354,7 +355,7 @@ class DriveChecks:
 
 
 @dataclass
-class _Read:
+class FileRead:
     item: DriveItem
     source: DriveItem | None = None
     format: str = "OTHER"
@@ -367,7 +368,7 @@ class _Read:
     sheets: list[str] | None = None
     rows: list[list[str]] | None = None
 
-    def problem(self, code: FileProblem) -> _Read:
+    def problem(self, code: FileProblem) -> FileRead:
         self.problem_code = code
         return self
 
@@ -380,7 +381,7 @@ def _folder_failure(failure: DriveFailure) -> CheckFailed:
     return CheckFailed("CHECK_INTERRUPTED")
 
 
-async def _folder(client: DriveClient, target: FolderTarget) -> DriveItem:
+async def open_folder(client: DriveClient, target: FolderTarget) -> DriveItem:
     try:
         folder = await client.get(target.folder_id, target.resource_key)
     except DriveFailure as failure:
@@ -396,7 +397,7 @@ async def _folder(client: DriveClient, target: FolderTarget) -> DriveItem:
     return folder
 
 
-async def _children(client: DriveClient, folder: DriveItem) -> list[DriveItem]:
+async def list_children(client: DriveClient, folder: DriveItem) -> list[DriveItem]:
     items: list[DriveItem] = []
     token: str | None = None
     while True:
@@ -421,7 +422,7 @@ def _rows(content: bytes) -> list[list[str]]:
         return []
 
 
-def _role(read: _Read) -> str:
+def _role(read: FileRead) -> str:
     return (
         guess_role(read.item.name, read.format, read.form_a5 is not None)  # pyright: ignore[reportArgumentType]
         if read.problem_code is None
@@ -434,13 +435,13 @@ def _short(vendor: str | None) -> str | None:
     return (vendor.strip()[:200].strip() or None) if vendor else None
 
 
-def _form_a5_vendor(read: _Read, present: service.Presence) -> str | None:
+def _form_a5_vendor(read: FileRead, present: service.Presence) -> str | None:
     name = ((read.form_a5 or {}).get("vendor_name") or "").strip()
     return _short(match_known(name, present.vendor_names)) if name else None
 
 
 def _answer(
-    reads: list[_Read],
+    reads: list[FileRead],
     present: service.Presence,
     changes: dict[str, str],
     bid_vendors: dict[str, str | None],

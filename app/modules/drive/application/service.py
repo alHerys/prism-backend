@@ -269,6 +269,15 @@ def read_check(
 ) -> dict[str, Any]:
     """A running check's progress, or its FolderCheck (§19.1)."""
     row = _check_of(db, procurement_id, check_id)
+    answer = check_answer(db, row)
+    if answer["status"] == "READY":
+        assert row.folder_id is not None
+        answer["used_by"] = _used_by(db, procurement_id, row.folder_id)
+    return answer
+
+
+def check_answer(db: Session, row: DriveCheckRow) -> dict[str, Any]:
+    """A running check's progress, or the folder and files it answered."""
     if row.status == "RUNNING" and datetime.now(UTC) - row.heartbeat_at > STALE_AFTER:
         # Its process stopped (restart, crash): nothing was kept.
         fail_check(db, row.id, "CHECK_INTERRUPTED")
@@ -293,7 +302,6 @@ def read_check(
             "name": row.folder_name,
             "url": folder_url(row.folder_id),
         },
-        "used_by": _used_by(db, procurement_id, row.folder_id),
         "files": row.files or [],
     }
 
@@ -383,7 +391,7 @@ def take(
     """Takes the files the preview shows as taken into one review batch, and
     links the folder to the Pengadaan. All or nothing: one transaction."""
     check = db.get(DriveCheckRow, check_id)
-    if check is None:
+    if check is None or check.procurement_id is None:
         raise DriveError("DRIVE_CHECK_NOT_FOUND", 404)
     # The Pengadaan first, so two pengambilan of it run one after another.
     procurement.require_procurement(db, check.procurement_id, lock=True)
@@ -416,6 +424,7 @@ def take(
             select(DriveFileRow).where(DriveFileRow.check_id == check.id)
         )
     }
+    assert check.link is not None
     assert check.folder_id is not None and check.folder_name is not None
     row = DriveTakeRow(
         procurement_id=check.procurement_id,
