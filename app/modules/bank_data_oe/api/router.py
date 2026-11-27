@@ -14,7 +14,7 @@ from decimal import Decimal
 from typing import Annotated, Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
@@ -36,7 +36,7 @@ from app.modules.documents.infrastructure.validation import (
 )
 from app.modules.documents.spreadsheet_contracts import Sheet
 
-from ..application import service
+from ..application import service, workspace
 from ..application.service import BankError
 from ..domain.estimate import plain, unit_total
 
@@ -391,6 +391,189 @@ def estimate(body: EstimateIn, db: SessionDep) -> dict:
         "services_total": _money(e.services_total),
         "total": _money(e.total),
     }
+
+
+# --- OE Workspace ----------------------------------------------------------
+
+WORKSPACE = "/workspaces/{procurement_id}"
+# A tree: rows inside Kelompok, each a dict with its typed harga.
+TREE_BYTES = 8 * 1024 * 1024
+TREE_TOKENS = 1_000_000
+TREE_DEPTH = 40
+
+
+class TypedPriceOut(BaseModel):
+    material: str
+    service: str
+
+
+class WorkspaceDraftOut(BaseModel):
+    # DRAFT (Draft) or DONE (Selesai, read only).
+    status: str
+    revision: int
+    # The page's OeNode[] as kept: {id, kind: group|item, description,
+    # quantity?, unit?, typed?: {material, service}, children}.
+    tree: list[dict[str, Any]]
+    created_at: datetime
+    created_by: ActorOut
+    updated_at: datetime
+    updated_by: ActorOut
+    # Selesai: the OE Pengadaan it became and the harga satuan of each Item by
+    # id, as it was finished.
+    document_id: uuid.UUID | None
+    prices: dict[str, TypedPriceOut] | None
+    finished_at: datetime | None
+    finished_by: ActorOut | None
+
+
+class WorkspaceOut(BaseModel):
+    procurement_id: uuid.UUID
+    # none (Belum ada), draft (Draft), done (Selesai), uploaded (Diunggah).
+    oe_status: str
+    # Only while oe_status is draft or done.
+    draft: WorkspaceDraftOut | None
+
+
+def _workspace_json(found: workspace.Workspace) -> dict:
+    draft = found.draft
+    return {
+        "procurement_id": found.procurement_id,
+        "oe_status": found.oe_status,
+        "draft": None
+        if draft is None
+        else {
+            "status": draft.status,
+            "revision": draft.revision,
+            "tree": draft.tree,
+            "created_at": draft.created_at,
+            "created_by": _actor(draft.created_by),
+            "updated_at": draft.updated_at,
+            "updated_by": _actor(draft.updated_by),
+            "document_id": draft.document_id,
+            "prices": draft.prices,
+            "finished_at": draft.finished_at,
+            "finished_by": _actor(draft.finished_by),
+        },
+    }
+
+
+class SaveWorkspaceIn(BaseModel):
+    """`expected_revision` is null while the Pengadaan has no Draft."""
+
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: Revision | None
+    tree: list[Any]
+
+
+class FinishWorkspaceIn(SaveWorkspaceIn):
+    """The tree as finished, the harga satuan of each Item by id as the table
+    shows them, and the XLSX the page wrote from them (base64) with the table
+    the browser read from it."""
+
+    prices: dict[str, Any]
+    filename: Annotated[str, Field(max_length=1024)]
+    content: str
+    sheet: Sheet
+
+
+def _parse_json(body: bytes, model, *, depth: int, tokens: int):
+    try:
+        inspect_json(body, max_depth=depth, max_tokens=tokens)
+    except JSONLimitError as exc:
+        raise DocumentError(exc.code, exc.status) from exc
+    try:
+        return model.model_validate_json(body), json.loads(body)
+    except ValidationError as exc:
+        sheet = any(error["loc"][:1] == ("sheet",) for error in exc.errors())
+        raise BankError("INVALID_SHEET" if sheet else "INVALID_TREE") from exc
+
+
+@router.get(WORKSPACE, response_model=WorkspaceOut)
+def read_workspace(procurement_id: uuid.UUID, db: SessionDep) -> dict:
+    """The OE status of the Pengadaan and its Draft, Draft or Selesai."""
+    return _workspace_json(workspace.get(db, procurement_id))
+
+
+@router.put(WORKSPACE, response_model=WorkspaceOut)
+async def save_workspace(
+    procurement_id: uuid.UUID, request: Request, db: SessionDep, account: CurrentAccount
+) -> dict:
+    """Keeps the tree. The first work saved starts the Draft; an empty tree
+    without a Draft keeps nothing."""
+    body = await read_bounded_body(request, TREE_BYTES)
+    parsed, raw = await run_in_threadpool(
+        _parse_json, body, SaveWorkspaceIn, depth=TREE_DEPTH, tokens=TREE_TOKENS
+    )
+    found = await run_in_threadpool(
+        workspace.save,
+        db,
+        account,
+        procurement_id,
+        parsed.expected_revision,
+        raw["tree"],
+    )
+    return _workspace_json(found)
+
+
+@router.delete(WORKSPACE, response_model=WorkspaceOut)
+def discard_workspace(
+    procurement_id: uuid.UUID,
+    expected_revision: Annotated[int, Query(ge=1)],
+    db: SessionDep,
+    account: CurrentAccount,
+) -> dict:
+    """ "Hapus draft": the Pengadaan is Belum ada again."""
+    return _workspace_json(
+        workspace.discard(db, account, procurement_id, expected_revision)
+    )
+
+
+@router.post(WORKSPACE + "/completion", response_model=WorkspaceOut)
+async def finish_workspace(
+    procurement_id: uuid.UUID, request: Request, db: SessionDep, account: CurrentAccount
+) -> dict:
+    """Selesaikan OE: the written XLSX becomes the confirmed OE Pengadaan and
+    the Draft Selesai, in one transaction."""
+    settings = request.app.state.settings
+    body = await read_bounded_body(
+        request, _upload_limit(settings.max_upload_bytes) + TREE_BYTES
+    )
+    parsed, raw = await run_in_threadpool(
+        _parse_json,
+        body,
+        FinishWorkspaceIn,
+        depth=TREE_DEPTH,
+        tokens=SHEET_TOKENS + TREE_TOKENS,
+    )
+    name = _filename(parsed.filename)
+    validator = StructuralContentValidator()
+    extension, content_type = validator.describe(name, XLSX_MIME)
+    if extension != "xlsx":
+        raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
+    try:
+        content = base64.b64decode(parsed.content, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise DocumentError("DOCUMENT_UNREADABLE") from exc
+    if len(content) > settings.max_upload_bytes:
+        raise DocumentError("DOCUMENT_TOO_LARGE", 413)
+    await run_in_threadpool(validator.validate, content, "xlsx")
+    found = await run_in_threadpool(
+        workspace.finish,
+        db,
+        account,
+        request.app.state.original_files,
+        procurement_id,
+        parsed.expected_revision,
+        raw["tree"],
+        raw["prices"],
+        workspace.FinishedFile(
+            filename=name,
+            content_type=content_type,
+            content=content,
+            sheet=raw["sheet"],
+        ),
+    )
+    return _workspace_json(found)
 
 
 def install_error_handler(application) -> None:

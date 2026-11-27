@@ -10,6 +10,7 @@ from app.core.database import SessionDep
 from app.core.errors import ErrorResponse
 from app.modules.accounts.api.guard import CurrentAccount
 from app.modules.activity.api.router import ActivityOut, activity_json
+from app.modules.bank_data_oe.application import workspace as oe_workspace
 from app.modules.hea.application import stored as hea
 
 from ..application import service
@@ -60,6 +61,9 @@ class ProcurementOut(BaseModel):
     revision: int
     created_at: str
     vendors: list[VendorOut]
+    # OE Workspace: none (Belum ada), draft (Draft), done (Selesai) or
+    # uploaded (Diunggah).
+    oe_status: Literal["none", "draft", "done", "uploaded"]
 
 
 class ProcurementList(BaseModel):
@@ -83,7 +87,7 @@ def vendor_json(vendor: Vendor) -> dict:
     }
 
 
-def procurement_json(procurement: Procurement) -> dict:
+def procurement_json(procurement: Procurement, oe_status: str = "none") -> dict:
     return {
         "id": str(procurement.id),
         "name": procurement.name,
@@ -93,6 +97,7 @@ def procurement_json(procurement: Procurement) -> dict:
         "revision": procurement.revision,
         "created_at": procurement.created_at.isoformat(),
         "vendors": [vendor_json(v) for v in procurement.vendors],
+        "oe_status": oe_status,
     }
 
 
@@ -110,14 +115,17 @@ def create_procurement(
 
 @router.get("/procurements", response_model=ProcurementList)
 def list_procurements(db: SessionDep) -> dict:
-    return {"items": [procurement_json(p) for p in service.list_procurements(db)]}
+    found = service.list_procurements(db)
+    statuses = oe_workspace.oe_statuses(db, [p.id for p in found])
+    return {"items": [procurement_json(p, statuses[p.id]) for p in found]}
 
 
 @router.get("/procurements/{procurement_id}", response_model=ProcurementDetailOut)
 def get_procurement(procurement_id: uuid.UUID, db: SessionDep) -> dict:
     detail = service.get_procurement(db, procurement_id)
+    statuses = oe_workspace.oe_statuses(db, [procurement_id])
     return {
-        **procurement_json(detail.procurement),
+        **procurement_json(detail.procurement, statuses[procurement_id]),
         "activities": [activity_json(a) for a in detail.activities],
     }
 

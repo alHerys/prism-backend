@@ -18,6 +18,7 @@ ActivityType = Literal[
     "EVALUATED",
     "EXPORTED",
     "PUBLISHED",
+    "COMPLETED",
 ]
 
 

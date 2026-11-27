@@ -151,3 +151,59 @@ class HistoricalReferenceRow(Base):
     period: Mapped[str] = mapped_column(String(4))
     # Where the Item is printed: sheet and cell.
     location: Mapped[str] = mapped_column(String(400))
+
+
+WORKSPACE_STATUSES = ("DRAFT", "DONE")
+
+
+class OEWorkspaceDraftRow(Base):
+    """The one OE Workspace of a Pengadaan: a Draft from the first work saved,
+    Selesai once its OE became the OE Pengadaan. Whether that OE is still the
+    current one is read from the documents, never kept here."""
+
+    __tablename__ = "oe_workspace_drafts"
+    __table_args__ = (
+        CheckConstraint("revision >= 1", name="revision"),
+        CheckConstraint(
+            "status IN (" + ", ".join(f"'{s}'" for s in WORKSPACE_STATUSES) + ")",
+            name="status",
+        ),
+        CheckConstraint(
+            "status = 'DRAFT' OR (document_id IS NOT NULL AND prices IS NOT NULL "
+            "AND finished_at IS NOT NULL AND finished_by_account_id IS NOT NULL)",
+            name="done",
+        ),
+    )
+
+    procurement_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("procurements.id", ondelete="RESTRICT"), primary_key=True
+    )
+    status: Mapped[str] = mapped_column(String(16))
+    # The page's OeNode[]: Kelompok and Item Pekerjaan with typed harga only.
+    tree: Mapped[list[Any]] = mapped_column(JSONB)
+    revision: Mapped[int] = mapped_column(Integer)
+    created_by_account_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("accounts.id", ondelete="RESTRICT")
+    )
+    created_by_name: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )
+    updated_by_account_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("accounts.id", ondelete="RESTRICT")
+    )
+    updated_by_name: Mapped[str] = mapped_column(String(200))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )
+    # Selesai: the OE Pengadaan it became, and the harga satuan of each Item
+    # by id as it was finished.
+    document_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("documents.id", ondelete="RESTRICT")
+    )
+    prices: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_by_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("accounts.id", ondelete="RESTRICT")
+    )
+    finished_by_name: Mapped[str | None] = mapped_column(String(200))

@@ -373,6 +373,31 @@ sum, and totals are Kuantitas × Harga Satuan, all `Decimal` with 50 significant
 digits and half-even rounding, as the frontend's decimal.js. Uploading,
 correcting, confirming and publishing record an Aktivitas of module `BANK`.
 
+### OE Workspace
+
+One Draft OE per Pengadaan, kept on the server (DEC-027). The tree is the
+page's `OeNode[]`: `{id, kind: "group"|"item", description, quantity?, unit?,
+typed?: {material, service}, children}`, Kelompok only at the top and Item
+Pekerjaan only inside a Kelompok; numbers, prices and sums are not kept.
+
+| Route | Answer |
+| --- | --- |
+| `GET /api/bank/workspaces/{procurement_id}` | `{procurement_id, oe_status, draft}`; `draft` only while `oe_status` is `draft` or `done` |
+| `PUT /api/bank/workspaces/{procurement_id}` `{"expected_revision","tree"}` | Keeps the tree. `expected_revision` is `null` while there is no Draft; an empty tree then keeps nothing. Refused `409 OE_UPLOADED`, `409 OE_DONE`, `409 STALE_REVISION`, `422 INVALID_TREE`/`INVALID_VALUE` |
+| `DELETE /api/bank/workspaces/{procurement_id}?expected_revision=` | "Hapus draft": `oe_status` `none`. `404` without a Draft, `409 OE_DONE`, `409 OE_UPLOADED` |
+| `POST /api/bank/workspaces/{procurement_id}/completion` `{"expected_revision","tree","prices","filename","content","sheet"}` | Selesaikan OE in one transaction: keeps the tree, uploads the XLSX the page wrote (`content` base64, `sheet` the browser's reading of it) as the OE Pengadaan, confirms it, and makes the Draft `DONE` with `prices` (`{item id: {material, service}}`). Refused `422 OE_UNPRICED` (no Item, or an Item without harga), `422 WARNING_REQUIRED` (the file reads with warnings), `422 OE_UNRESOLVED`, and as `PUT`; nothing changes then |
+
+`draft` is `{status: "DRAFT"|"DONE", revision, tree, created_at, created_by,
+updated_at, updated_by, document_id, prices, finished_at, finished_by}`.
+`oe_status` is also on every Pengadaan (`GET /api/procurements`, `GET
+/api/procurements/{id}`): `uploaded` when it has a current OE that is not the
+one its Workspace finished, `done` when it is, otherwise `draft` with a Draft
+and `none` without. So a finished OE replaced by an upload is `uploaded`, and a
+removed one is `none` (a new Draft may start). While the status is `draft`, an
+OE upload of that Pengadaan, manual or from its Drive folder, is refused `409
+OE_WORKSPACE_DRAFT`. Deleting a Draft (`REMOVED`) and Selesaikan OE
+(`COMPLETED`) record an Aktivitas of module `BANK`.
+
 ## Folder Pengadaan (Google Drive)
 
 data-contracts §19 and DEC-025. PRISM reads one Drive folder with a Google

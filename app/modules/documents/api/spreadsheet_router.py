@@ -24,6 +24,7 @@ from app.core.database import SessionDep
 from app.core.errors import ErrorResponse
 from app.core.json_ingress import JSONLimitError, inspect_json
 from app.modules.accounts.api.guard import CurrentAccount
+from app.modules.bank_data_oe.application import workspace as oe_workspace
 from app.modules.drive.application import service as drive
 from app.modules.price_deviation.application import stored as price_deviation
 
@@ -145,6 +146,9 @@ async def upload_spreadsheet(
         raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
     if (upload.content is None) == (upload.drive_file is None):
         raise DocumentError("INVALID_SHEET")
+    if upload.role == DocumentRole.OE:
+        # Uploaded or from a Folder Pengadaan: closed while OE Workspace has a Draft.
+        await run_in_threadpool(oe_workspace.require_no_draft, db, procurement_id)
     if upload.drive_file is not None:
         drive_file = upload.drive_file
         extension, content = await run_in_threadpool(
