@@ -228,14 +228,17 @@ Stage 1 of the spreadsheet reader: the browser reads the XLSX and sends the
 original file together with the table it read (`SpreadsheetSheet`, its keys as
 the browser names them). The server checks the file like any XLSX upload and the
 table's shape only (types, bounds, cell addresses, decimal text, at most 20,000
-rows, parents before children); it trusts the reading itself. The table is kept
+rows, parents before children); it trusts the reading itself. In the server
+runtime the table is the one `POST /api/spreadsheet-readings` gave the browser,
+with its row `checks` and `derived` Harga Satuan; both are kept, also through
+confirmation. The table is kept
 as read in `extraction_candidates` (provider `browser`); the review in
 `spreadsheet_reviews`; the confirmed rows, with their tree and `NUMERIC`
 volume, Harga Satuan and Jumlah Harga, in `spreadsheet_rows`.
 
 | Route | Answer |
 | --- | --- |
-| `POST /api/procurements/{id}/spreadsheets` `{role: OE\|VENDOR_BID, vendor_id?, replaces?: {document_id, expected_revision}, filename, content (base64 XLSX) or drive_file: {id, sha256}, sheet}` | `201`, the document with `spreadsheet` |
+| `POST /api/procurements/{id}/spreadsheets` `{role: OE\|VENDOR_BID, vendor_id?, replaces?: {document_id, expected_revision}, filename, content (base64 .xlsx, .xlsm or .xls) or drive_file: {id, sha256}, sheet}` | `201`, the document with `spreadsheet` |
 | `GET /api/procurements/{id}/documents/{document_id}/spreadsheet` | The review with `candidate` (as read), `reviewed` (null until confirmed) and `edits` |
 | `POST /api/procurements/{id}/documents/{document_id}/spreadsheet/confirmation` `{expected_revision, edits: [{row_id, field, value}], acknowledged}` | The document, confirmed |
 | `DELETE /api/procurements/{id}/documents/{document_id}?expected_revision=…` | The document, marked removed; file and table kept |
@@ -263,8 +266,148 @@ nothing. Edits name rows as read (`Sheet:r12`); the page's ids carry the documen
 id in front. Aktivitas (module `PRICE_DEVIATION`): `UPLOADED` (also for a
 replacement), `CONFIRMED` with the corrected cells in its details, `REMOVED`.
 
+#### Reading on the server
+
+`POST /api/spreadsheet-readings` `{filename, content (base64 .xlsx, .xlsm or .xls) or drive_file: {id, sha256}, role: OE|VENDOR_BID|null}`
+reads the detail tables of an OE or Rincian Penawaran without storing the file:
+`200 {document_kind: OE|VENDOR_BID|NOT_INPUT, sheet_id, sheets}`, each sheet in the
+upload's `sheet` shape. `POST /api/spreadsheet-readings/stream` takes the same
+body and answers Server-Sent Events: `progress` `{step: OPEN|STORED|READ|CHECK, done,
+parts, seconds}` news on the way, then one `result` (the same body) or `error`
+`{status, code}` (data-contracts §22.9). The deterministic reader opens the workbook (OOXML, or
+xlrd for .xls; macros are never run, chart and macro sheets are skipped); its rows
+that hold something go to Gemini as addressed cells (text, numbers as Excel shows
+them with at most 15 significant digits, number format kind, formula, hidden rows
+and columns, merged ranges). Gemini answers with structure only: document kind,
+detail sheets, column roles, and one short line per row with its kind and level in
+the tree (`12 I1`), and the cell of a figure that is not in its column. A table
+whose Keterangan and subtotals are written at their owner's level rather than one
+below it is read one level deeper; the numbering, like the description, may span
+several columns. A sheet with
+more rows that hold something than `PRISM_SPREADSHEET_PART_ROWS` is read in even
+parts: the first request shows its first part (and at most twice that many rows
+from all sheets together), and the other parts go out together with the table's
+headings and column roles; one the AI fails or answers unusably is sent once more.
+The lines are joined into one tree. Every answer is checked; every figure is taken from
+its cell with `Decimal`, number text in Indonesian or English writing, with or
+without `Rp`/`IDR`; text that is not one clear number stays `UNAVAILABLE`.
+
+Then code checks every table with `Decimal`, never changing a figure of the file.
+A row that fails a check carries `checks: [{code, reason}]` (the review's "Perlu
+dicek"): volume × harga satuan ≠ jumlah per side, a priced item without volume or
+satuan, a Kelompok Pekerjaan or a priced parent whose figure is not the sum of its
+items (not an item with its own volume: the priced rows under it are its parts,
+summed with it), a number out of order, a hidden priced row, and a row where two columns
+given the same role (read from the leftmost) say different things. Figures agree when they are
+equal once each is rounded to a whole Rupiah. A harga satuan the file leaves out is
+jumlah ÷ volume, marked `derived: true`. Sheet `warnings` name a file that looks
+like the other document kind than its `role`, more than one Kelompok Harga, a total
+or summary sheet (REKAP) that is not the sum of the Kelompok Pekerjaan, and priced
+rows left out of the tree. Each sheet carries its kop as `heading`, the text cells
+above its first header row, as the browser's OE reader keeps it.
+
+When a check fails, Gemini is asked again before any label is shown: per table, the
+rows that failed with why, the rows they hang under and the rows a failed sum sums (at
+most `PRISM_SPREADSHEET_PART_ROWS`, never the whole sheet), and it answers their lines
+and the table's column roles once more. The second answer is used only when more
+checks pass and none newly fails; a check that no longer applies (an item answered
+again as a Keterangan, or without its Harga Satuan column) counts as still failed. At
+most two rounds; a table whose round kept no change is not asked again, and a file
+that passes every check at once is asked once. What still fails is labelled, a file's
+own arithmetic error included; the figures are always the file's. A repair that fails
+or outlasts the deadline leaves the reading as it was. A hidden priced row is no
+reason to ask again.
+
+It needs `PRISM_EXTRACTION_EXTERNAL_ALLOWED=true` (otherwise `503
+SPREADSHEET_READING_DISABLED`, nothing sent) and `PRISM_GEMINI_API_KEY`. A file that
+cannot be opened gets the usual upload codes (`415 UNSUPPORTED_DOCUMENT`, `413
+DOCUMENT_TOO_LARGE`, `422 DOCUMENT_UNREADABLE`, …); when Gemini fails after its
+retries, its answer fails a check, or the reading outlasts its deadline, `503
+SPREADSHEET_NOT_READ`. Each reading logs its provider, model, input, output and
+thinking tokens of all its requests (repairs included) and seconds, never content;
+after repair rounds `repairs=<rounds> failed_checks=<before>><after>`; and on failure
+why: the AI's failure code, the check its answer failed (such as `code=INVALID_ANSWER
+reason=UNKNOWN_SHEET`), or `code=DEADLINE`. A description column inside the sheet that
+holds nothing there, as under a heading merged over the description columns, is left
+out.
+
+Gemini's answer (structure and cell addresses, no figure) is kept in
+`spreadsheet_readings` by the file's SHA-256, the spreadsheet model with its thinking
+level (`gemini-3.8-flash/low`) and the reader version (`READER_VERSION` in
+`app/modules/extraction/spreadsheet/request.py`; raise it when what is sent or what
+the answer means changes). The answer kept is the one after repair. The same file is
+never sent twice: the kept answer is checked again, never repaired again, the figures
+are taken again from the file, and `role` still sets the warnings; the log says
+`SPREADSHEET_READ_STORED`. A file read in parts keeps the answer joined from every
+part. Readings of one file at the same time share one answer. When the store fails,
+the file is read as if nothing were kept (`SPREADSHEET_READING_STORE_FAILED`). A kept
+answer is document data: database triggers delete it with the last document, OE
+Historis or downloaded Drive file that holds the same file, whatever deletes them, a
+`TRUNCATE` included. One that no such file holds is deleted once older than
+`PRISM_SPREADSHEET_UNLINKED_READING_HOURS`, checked when the server starts and every
+hour.
+
+| Setting | Purpose |
+| --- | --- |
+| `PRISM_SPREADSHEET_MODEL` | Default `gemini-3.8-flash`; blank means the default |
+| `PRISM_SPREADSHEET_THINKING_LEVEL` | `low` (default), `medium`, `high`; blank leaves the model's default |
+| `PRISM_SPREADSHEET_PART_ROWS` | 200: rows of one sheet in one request; a longer sheet is read in parts |
+| `PRISM_SPREADSHEET_ATTEMPT_SECONDS`, `PRISM_SPREADSHEET_REQUEST_SECONDS`, `PRISM_SPREADSHEET_DEADLINE_SECONDS` | 60 per attempt, 90 per request (its retries and wait for a slot), 180 for the whole reading (every part and second try); Gemini writes about 165 tokens a second, so a part of 200 rows takes some 15 seconds. Retries and concurrency follow the Gemini settings below |
+| `PRISM_SPREADSHEET_UNLINKED_READING_HOURS` | 24: a kept reading no document holds is deleted after this |
+
+#### Accuracy run
+
+`scripts/spreadsheet_accuracy` measures how well this reader reads: 25 synthetic
+workbooks with answer keys (invented content in the shape of OE and Rincian
+Penawaran files, neutral company names; most under 100 rows, three long ones) and a
+tool that reads each through the real reader and compares document kind, detail
+sheets, the kind and parent of every row, and every figure. Material and Jasa read
+for each other are counted apart. Per file and in total it reports tokens (input,
+output, thinking), cost in Rupiah and seconds. Real workbooks can be read too (`asli
+PATH…`); their report and its JSON name each by the first 12 hex digits of its
+SHA-256 (`shasum -a 256`) and hold no file name, sheet name, text or figure. It is
+never part of the test suite: its tests use a fake AI.
+
+Run it with the guided script, which asks for the Gemini key (hidden, kept out of
+every repository), the budget and the exchange rate:
+
+```sh
+bash scripts/uji_akurasi_spreadsheet.sh
+```
+
+or by hand from this folder: `uji-alat` (no AI, Rp0), `percobaan` (3 files),
+`lengkap` (25; `--berkas NAME…` for some of them), `asli PATH…`, and `tulis` to
+write the synthetic files out. `uji-alat` also counts the output tokens per row of
+the key's answers as Gemini would bill them.
+
+```sh
+.venv/bin/python -m scripts.spreadsheet_accuracy percobaan
+```
+
+Before anything is sent it shows the estimate, every part of a long sheet
+included, and about the most repair rounds may add (`perbaikan sampai`: for a fresh
+reading, two rounds as if every row of every sheet failed; after a kept reply that
+leads to a repair, one more round like it), and asks. Each request is tried once by
+the client, so every paid attempt is in the ledger (a part or repair the reader
+sends once more is a request of its own); a file that failed is tried again on the
+next run. Every reply is kept under the reader's
+version, so a reply of an older answer format is never used again, and also one the
+reader refuses, each try of a part sent once more apart, so a rerun costs nothing; `--tersimpan` reads only the files with a kept reply and sends nothing
+(Rp0), to replay a failure after a change to the reader. A file not read is reported
+with the reason the server logs. New requests stop when the ledger, with the requests in
+flight, reaches the budget (`--anggaran`, `PRISM_ACCURACY_BUDGET`, default Rp10.000,
+summed over every run), the next estimate raised by how far real costs have gone
+past theirs; a file whose estimate no longer fits is not started. A model
+dearer than `gemini-3.8-flash`, or any other model once that price is no longer
+known, reads only the files `gemini-3.8-flash` got wrong; a model
+without a known price needs `--harga-masuk` and `--harga-keluar` (US$ per million
+tokens, decimal point). The exchange rate is `--kurs` or `PRISM_ACCURACY_KURS`
+(Rp16.500 per US$). The key, replies, ledger and results live in
+`~/prism-uji-akurasi` (`--folder`, `PRISM_ACCURACY_DIR`), which must lie outside
+every repository.
+
 Original files are written under a generated key
-(`documents/<uuid>/original.pdf` or `.xlsx`), never under the user's filename, and are never
+(`documents/<uuid>/original.pdf`, `.xlsx`, `.xlsm` or `.xls`), never under the user's filename, and are never
 replaced or deleted by the application: a replaced or removed document is only
 marked. `PRISM_STORAGE_BACKEND=local` keeps them in `PRISM_UPLOAD_ROOT/originals`
 (the `uploads` volume in compose); `s3` puts them in `PRISM_S3_BUCKET` under
@@ -339,10 +482,10 @@ Historis belongs to no Pengadaan. Money is decimal text; an empty price is
 
 | Route | Answer |
 | --- | --- |
-| `POST /api/bank/historical-documents` `{"filename","content","sheet"}` | `201` with the OE Historis as a Draft and its `items`. `content` is the XLSX in base64, `sheet` the browser's reading of the OE table (as for an OE Pengadaan, with its kop as `heading`). Contents already in Bank Data OE, as an OE Historis or a confirmed current OE Pengadaan, are refused `409 ALREADY_IN_BANK` ("Sudah ada") |
+| `POST /api/bank/historical-documents` `{"filename","content","sheet"}` | `201` with the OE Historis as a Draft and its `items`. `content` is the workbook in base64 (.xlsx, .xlsm or .xls, kept as it is under its own content type, as for an OE Pengadaan), `sheet` the reading of the OE table (as for an OE Pengadaan, with its kop as `heading`): in the server runtime the table the spreadsheet reader answered, with its `checks`, `derived` and `warnings`. Contents already in Bank Data OE, as an OE Historis or a confirmed current OE Pengadaan, are refused `409 ALREADY_IN_BANK` ("Sudah ada") |
 | `GET /api/bank/historical-documents` | `{"items":[...]}`, newest upload first |
-| `GET /api/bank/historical-documents/{id}` | The OE Historis with `items`: each Item Pekerjaan with a Satuan (`description`, `unit`, `material`, `services`, `location`) |
-| `GET /api/bank/historical-documents/{id}/content` | The original XLSX |
+| `GET /api/bank/historical-documents/{id}` | The OE Historis with `items`: each Item Pekerjaan with a Satuan (`description`, `unit`, `material`, `services`, `location`, `checks`: the reader's labels on its row, `[]` without) |
+| `GET /api/bank/historical-documents/{id}/content` | The original workbook |
 | `PUT /api/bank/historical-documents/{id}/metadata` `{"expected_revision","function_name","period"}` | One of the 15 Fungsi (`FUNGSI_UNKNOWN`) and a four-digit year (`INVALID_PERIOD`). A change makes it a Draft again and takes its references out until it is published again |
 | `POST /api/bank/historical-documents/{id}/confirmation` `{"expected_revision","acknowledged"}` | Draft to Terkonfirmasi; source warnings need `acknowledged` (`WARNING_REQUIRED`) |
 | `POST /api/bank/historical-documents/{id}/publication` `{"expected_revision"}` | Terkonfirmasi to Dipublikasikan: one Referensi Historis per Item Pekerjaan with a Satuan. Refused `METADATA_REQUIRED` without Fungsi and periode, `CONFIRMATION_REQUIRED` before confirmation, `409 ALREADY_PUBLISHED` |
@@ -412,21 +555,28 @@ link is not kept; only the folder's own files are read.
 | `DELETE /api/bank/drive/checks/{check_id}` | `204`; Batal: the check stops, nothing of it can be taken |
 | `POST /api/bank/drive/takes` `{"check_id","files":[{"id","sha256","sheet"}]}` | `201 {"items":[...]}`, one Draft OE Historis per OE, all or nothing |
 
-`files` are FolderFile entries as for a Folder Pengadaan. An XLSX or Google
-Sheet whose name makes it an OE (`app/modules/drive/domain/guess.py`) is
-downloaded and has role `OE`; `total` counts those. Every other file is
-answered without being downloaded: a PDF or workbook `NOT_INPUT` (with its
-role candidate), a subfolder `SUBFOLDER`, another format `UNSUPPORTED_FORMAT`.
+`files` are FolderFile entries as for a Folder Pengadaan. Every workbook
+(.xlsx, .xlsm, .xls) and Google Sheet is downloaded and read by the spreadsheet reader during the check,
+as in a Folder Pengadaan, and `total` counts them: the reader's `document_kind`
+gives the role (`OE`; `VENDOR_BID`, "Bukan OE"; `NOT_INPUT` is `OTHER`
+`NOT_INPUT`), whatever the name. A workbook the reader could not read has
+`not_read: true` and the role its name gives (`app/modules/drive/domain/guess.py`),
+`NOT_READ` when that is none, and is read again by the next check. With
+external AI off, only a workbook whose name makes it an OE is downloaded, with
+role `OE`. Every other file is answered without being downloaded: a PDF or
+workbook `NOT_INPUT` (with its role candidate), a subfolder `SUBFOLDER`, another
+format `UNSUPPORTED_FORMAT`.
 An OE whose contents are an OE Historis or a confirmed current OE Pengadaan
 already is `already_present: true` ("Sudah ada"); a second copy of the same
 contents is `DUPLICATE` ("Berkas kembar"). Readable OE keep their bytes at
-`source_url` (`/api/drive/files/{id}/content`).
+`source_url` (`/api/drive/files/{id}/content`), and their reading with them.
 
 Ambil berkas takes the OE the preview takes (role `OE`, no `problem`, not
 `already_present`): `files` names exactly those, each with the SHA-256 of the
-bytes the browser read at `source_url` and the table it read from them, with
-its kop as `heading`. Each becomes a Draft from the kept bytes, named as on
-Drive with `.xlsx`, its Fungsi from the kop as for an upload, and records an
+bytes the browser holds and the table it chose: in the server runtime from the
+kept reading (`POST /api/spreadsheet-readings` with `drive_file`, no AI call
+again), with its kop as `heading`. Each becomes a Draft from the kept bytes, named as on
+Drive with the extension of those bytes (`.xlsx` for a Google Sheet), its Fungsi from the kop as for an upload, and records an
 Aktivitas (`BANK`, `UPLOADED`, "… diambil dari Folder Drive"). Refusals:
 `409 DRIVE_CHECK_NOT_READY` (running, failed or cancelled), `422
 NOTHING_TO_TAKE`, `422 DRIVE_TAKE_MISMATCH` (`files` is not exactly the taken
@@ -463,17 +613,29 @@ contract code: no access → `FOLDER_NOT_ACCESSIBLE`, a file link →
 `CONTENT_NOT_LISTABLE`, a Workspace policy → `ADMIN_RESTRICTED`, no items →
 `FOLDER_EMPTY`, 429/5xx/rate limits after three tries → `DRIVE_BUSY`, and no key,
 a refused key, a lost connection or the 10-minute limit → `CHECK_INTERRUPTED`.
-Per file: another format → `UNSUPPORTED_FORMAT`, over 10 MiB (export included) →
-`TOO_LARGE`, a damaged, locked or macro file → `UNREADABLE`, a download Drive
+Per file: another format → `UNSUPPORTED_FORMAT`, a PDF over 10 MiB or a workbook
+over 50 MiB (export included) → `TOO_LARGE`, a damaged or locked file → `UNREADABLE`, a download Drive
 refuses → `NOT_DOWNLOADABLE`, a shortcut whose target is gone →
 `BROKEN_SHORTCUT`, the same bytes as an earlier file → `DUPLICATE`, readable but
-not an input → `NOT_INPUT`, a new version while reading → `CHANGED_WHILE_READING`.
-Google Sheets are exported to XLSX.
+not an input → `NOT_INPUT`, a new version while reading → `CHANGED_WHILE_READING`,
+a workbook the spreadsheet reader failed on whose name places it nowhere →
+`NOT_READ`. .xlsx, .xlsm and .xls files are `XLSX` (an Excel workbook) and kept as
+they are; Google Sheets are exported to XLSX.
+
+Every workbook that opens is read by the spreadsheet reader during the check
+(`POST /api/spreadsheet-readings` above, its answer kept); a file counts in the
+progress once read. What the reader finds the file to be is its role (`OE`,
+`VENDOR_BID`, `NOT_INPUT` → `OTHER`), whatever its name. The review opens it
+with `drive_file` (`id` from `source_url`, the SHA-256 of the bytes it holds),
+so the kept answer is used and nothing is sent again. A workbook the reader
+fails on gets `not_read: true`; only that file is left unread, and its name
+places it as below. With external AI off the reader is not asked.
 
 Roles and Vendor names are candidates (`app/modules/drive/domain/guess.py`): a
 PDF is a Form A5 when the Form A5 extraction seam reads one from it or its name
-says "A5"; a workbook is a Rincian Penawaran when its name says "penawaran" or
-"rincian", else an OE when it says "OE" or "owner estimate". A Form A5's Vendor
+says "A5"; a workbook the reader did not read is a Rincian Penawaran when its
+name says "penawaran" or "rincian", else an OE when it says "OE" or "owner
+estimate". A Form A5's Vendor
 is the name read from it; otherwise, and for a Rincian Penawaran, the file name
 without those words, spelled as a known Vendor when it matches one apart from a
 leading PT/CV. Every PDF of the folder goes through the extraction seam.
@@ -760,11 +922,12 @@ timestamp, storage state and optional cleanup timestamp. They expose no path,
 parser object or document content. Identical uploads receive distinct IDs; there
 is no automatic replacement, deduplication or newest-source selection.
 
-`PRISM_MAX_UPLOAD_BYTES` defaults to 10485760 (10 MiB) and must be positive. Actual
+`PRISM_MAX_UPLOAD_BYTES` (a PDF) defaults to 10485760 (10 MiB) and
+`PRISM_MAX_SPREADSHEET_BYTES` (.xlsx, .xlsm, .xls) to 52428800 (50 MiB); both
+must be positive. Actual
 streamed bytes are capped before parsing, including chunked requests and false
 Content-Length values. Filename-extension/MIME/signature mismatch returns 415;
-size returns 413; corrupt, empty, encrypted, macro-bearing or over-budget sources
-return 422. Unknown/foreign ownership returns 404; storage/publication failure
+size returns 413; corrupt, empty, encrypted or over-budget sources return 422. Unknown/foreign ownership returns 404; storage/publication failure
 returns 503. Errors use the existing safe envelope and omit source bytes, filenames,
 parser diagnostics and local paths. No header/document logging is added.
 
@@ -772,16 +935,28 @@ Validation is structural, not extraction, malware scanning or a guarantee of all
 PDF content-stream readability. PDFs use a strict parser, require a catalog/page
 tree with 1–500 pages and reject encryption, including an empty password. Text,
 content streams, JavaScript and attachments are not executed or extracted. XLSX
-validation preflights ZIP metadata before XML deep reads: at most 4096 entries,
-50 MiB expanded total and 10 MiB per entry. Actual bounded reads check CRC/expanded
-size. Duplicate/unsafe ZIP paths, symlinks, encrypted ZIP/OLE containers and
+validation counts ZIP entries before the archive is opened (at most 40,000) and
+opens only the parts PRISM reads (content types, package and workbook
+relationships, workbook, worksheets, styles, shared strings): each one's declared
+size is checked before it is opened, within 50 MiB expanded total and 10 MiB per
+part, and its bounded read checks CRC/expanded size. External-link caches,
+pictures, macros and other parts are kept and never opened or counted. Duplicate/unsafe ZIP paths, symlinks, encrypted ZIP/OLE containers and
 unsupported compression are rejected. OPC/workbook/worksheet relationships and
-content types are validated. Macro/VBA/XLM content is rejected based on actual
-parts, content types and relationships, even when renamed `.xlsx`. XML DTD/entity
-and external entity expansion are forbidden. Worksheets have at most 32 sheets,
-100000 rows, 256 columns and 500000 actual cells across the workbook; dimensions
-and actual coordinates/counts are checked. XML depth is limited to 128 and nodes
-to 1000000 per part. These are technical demo limits, not procurement rules.
+content types are validated. A spreadsheet (.xlsx, .xlsm or .xls) is told by its
+first bytes, not its name: a ZIP is OOXML, an OLE file Excel 97-2003. A VBA
+project, XLM macro sheets, chart and dialog sheets are kept and never read or run.
+XML DTD/entity and external entity expansion are forbidden. A workbook has at most
+32 worksheets and 500000 cells that hold something; formatted empty cells, rows and
+columns are not counted, and coordinates stay within Excel's grid (1048576 rows,
+16384 columns). XML depth is limited to 128 and nodes to 1000000 per part. These
+are technical demo limits, not procurement rules.
+
+An .xls is opened with xlrd 2.0.2 (`open_xls`), which reads only the BIFF records
+of the workbook stream: the VBA project and other streams of the file are never
+read, macro and chart sheets are skipped, formulas are never evaluated (a formula
+cell holds its stored result), links to other workbooks are never opened, and its
+log goes nowhere. Encryption → `ENCRYPTED_DOCUMENT`; an OLE file without a
+workbook, such as an encrypted XLSX → `ENCRYPTED_OR_UNSUPPORTED_DOCUMENT`.
 
 Well-formed external workbook/link relationships, including legacy link metadata,
 are accepted as inert source data. Validation never fetches or dereferences their
@@ -930,8 +1105,8 @@ Source item/component IDs describe provenance and are not cross-document keys.
 All candidate review statuses are fixed `UNCONFIRMED`; this package adds no
 review workflow, confirmation, HTTP endpoints or calculation handoff.
 
-Injectable `ParserLimits` impose explicit demo capacity: 4,096 ZIP entries,
-50 MiB expanded, 10 MiB/entry, 32 sheets, 100,000 rows, 256 columns, 500,000
+Injectable `ParserLimits` impose explicit demo capacity: 40,000 ZIP entries,
+50 MiB expanded and 10 MiB/entry over the parts read, 32 sheets, 100,000 rows, 256 columns, 500,000
 cells, XML depth 128 and 1,000,000 nodes/part; 16 MiB aggregate extracted text,
 16 KiB/text value, 100,000 shared strings with 8 MiB shared text; 10,000 merged
 intervals/document without grid expansion; header search in the first 64 rows,

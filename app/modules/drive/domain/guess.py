@@ -6,9 +6,11 @@ preview and corrects on the review page; none of it is a business rule.
 
 - A PDF is a Form A5 when the reader got a Form A5 out of it, or when its name
   says "A5". Any other PDF is not an input.
-- An XLSX or Google Sheet is a Rincian Penawaran when its name says "penawaran"
-  or "rincian", else an OE when its name says "OE" or "owner estimate". Any
-  other workbook is not an input.
+- An XLSX or Google Sheet of a Folder Pengadaan is what the spreadsheet reader
+  found it to be (`checks`). Only when the reader was not asked or failed on it
+  is it a Rincian Penawaran when its name says "penawaran" or "rincian", else
+  an OE when its name says "OE" or "owner estimate"; any other workbook is not
+  an input.
 - A Form A5's Vendor is the name the reader found on it; without one it has no
   Vendor. A file name is never a Vendor: it can be anything.
 - A Rincian Penawaran's Vendor is the one known Vendor (a Form A5 of the folder
@@ -26,7 +28,7 @@ from ..contracts import FileFormat, FileRole
 
 WORD = re.compile(r"[0-9A-Za-z]+")
 COPY_SUFFIX = re.compile(r"\s*\(\d+\)\s*$")
-EXTENSION = re.compile(r"\.(pdf|xlsx)$", re.IGNORECASE)
+EXTENSION = re.compile(r"\.(pdf|xlsx|xlsm|xls)$", re.IGNORECASE)
 LEGAL_FORMS = {"pt", "cv"}
 
 

@@ -22,7 +22,7 @@ from ..application.ports import StorageUnavailable
 # Documents, and the Folder Pengadaan files PRISM downloaded (`drive/…`).
 KEY = re.compile(
     r"(documents|drive)/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-    r"/original\.(pdf|xlsx)"
+    r"/original\.(pdf|xlsx|xlsm|xls)"
 )
 
 

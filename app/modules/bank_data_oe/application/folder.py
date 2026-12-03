@@ -2,15 +2,19 @@
 
 The folder is read with the Folder Pengadaan check (`app.modules.drive`):
 the same link rules, progress, Batal, time limit, Google Sheets export and
-file validation. Only the folder's own files are read. A workbook whose name
-makes it an OE is read; every other file is "Tidak dipakai" without being
-downloaded. An OE whose contents are in Bank Data OE already is
-`already_present` ("Sudah ada"); a second copy of the same contents in the
-folder is `DUPLICATE` ("Berkas kembar"). The pasted link is not kept.
+file validation. Only the folder's own files are read. Every workbook goes to
+the spreadsheet reader (§22), which says whether it is an OE, whatever its
+name; its reading is kept, so the preview opens it without asking the AI
+again. A workbook the reader could not read is still an OE when its name says
+so. With external AI off, only a workbook whose name makes it an OE is
+downloaded. Every other file is "Tidak dipakai". An OE whose contents are in
+Bank Data OE already is `already_present` ("Sudah ada"); a second copy of the
+same contents in the folder is `DUPLICATE` ("Berkas kembar"). The pasted link
+is not kept.
 
 Ambil berkas is all or nothing: every OE the preview takes becomes one Draft
-OE Historis, from the bytes PRISM kept and the table the browser read from
-them, as an upload is.
+OE Historis, from the bytes PRISM kept and the table the browser chose from
+their reading, as an upload is.
 """
 
 import uuid
@@ -26,6 +30,7 @@ from app.modules.documents.application.ports import OriginalFiles
 from app.modules.drive.application import service as drive
 from app.modules.drive.application.checks import (
     CONTENT_TYPES,
+    READ_ROLES,
     Cancelled,
     CheckFailed,
     DriveChecks,
@@ -41,7 +46,6 @@ from . import service
 from .service import BankError, NewHistorical
 
 SPREADSHEETS = ("XLSX", "GOOGLE_SHEET")
-XLSX = CONTENT_TYPES["xlsx"]
 
 
 def start_check(db: Session, account: Account, *, failed: str | None) -> uuid.UUID:
@@ -93,12 +97,23 @@ def _format(item: DriveItem) -> str:
     return format_of(shortcut.target_mime_type if shortcut else item.mime_type)
 
 
-def _may_be_oe(item: DriveItem) -> bool:
+def _name_role(name: str, file_format: str) -> str:
+    return guess_role(name, file_format, False)  # pyright: ignore[reportArgumentType]
+
+
+def _to_download(item: DriveItem, reader_on: bool) -> bool:
+    """Every workbook when the spreadsheet reader says what each is; without
+    it, only those whose name makes them an OE."""
     file_format = _format(item)
-    return (
-        file_format in SPREADSHEETS
-        and guess_role(item.name, file_format, False) == "OE"  # pyright: ignore[reportArgumentType]
+    return file_format in SPREADSHEETS and (
+        reader_on or _name_role(item.name, file_format) == "OE"
     )
+
+
+def _reader_on(checks: DriveChecks) -> bool:
+    """The spreadsheet reader may read: it exists and external AI is allowed."""
+    reader = checks.spreadsheet_reader
+    return reader is not None and reader.external_allowed
 
 
 async def read_folder(
@@ -112,10 +127,14 @@ async def read_folder(
     items = await list_children(client, folder)
     if not items:
         raise CheckFailed("FOLDER_EMPTY")
+    reader_on = _reader_on(checks)
     reads = {
         read.item.id: read
         for read in await checks.read_all(
-            check_id, client, [item for item in items if _may_be_oe(item)]
+            check_id,
+            client,
+            [item for item in items if _to_download(item, reader_on)],
+            then=checks.read_workbook,
         )
     }
     hashes = [read.sha256 for read in reads.values() if read.sha256]
@@ -145,7 +164,15 @@ def _unread(item: DriveItem) -> tuple[str, str, str]:
         return file_format, "OTHER", "SUBFOLDER"
     if file_format == "OTHER":
         return file_format, "OTHER", "UNSUPPORTED_FORMAT"
-    return file_format, guess_role(item.name, file_format, False), "NOT_INPUT"  # pyright: ignore[reportArgumentType]
+    return file_format, _name_role(item.name, file_format), "NOT_INPUT"
+
+
+def _role(read: FileRead) -> str:
+    """What the reader found the workbook to be; its name when it was not read
+    or could not be opened."""
+    if read.problem_code is None and read.document_kind is not None:
+        return READ_ROLES[read.document_kind]
+    return _name_role(read.item.name, read.format)
 
 
 def _answer(
@@ -161,7 +188,7 @@ def _answer(
             file_format, role, problem = _unread(item)
             size, version, sha256 = item.size, item.version, None
         else:
-            file_format, role = read.format, "OE"
+            file_format, role = read.format, _role(read)
             problem, sha256 = read.problem_code, read.sha256
             size, version = read.size, (read.source or item).version
             if problem is None and file_format not in SPREADSHEETS:
@@ -171,6 +198,9 @@ def _answer(
                 problem = "DUPLICATE"
             if sha256 is not None:
                 seen.add(sha256)
+            if problem is None and role == "OTHER":
+                # Unread, nothing says what it is; read, it is none of them.
+                problem = "NOT_READ" if read.not_read else "NOT_INPUT"
         entry: dict[str, Any] = {
             "id": item.id,
             "name": item.name,
@@ -183,10 +213,25 @@ def _answer(
             "already_present": problem is None and sha256 in present,
             "source_url": None,
         }
+        if read is not None and read.not_read:
+            entry["not_read"] = True
         if read is not None and read.sheets is not None:
             entry["sheets"] = read.sheets
-        if problem is None and read is not None and read.content is not None:
-            kept.append(drive.KeptFile(len(files), "xlsx", XLSX, read.content))
+        if (
+            problem is None
+            and role == "OE"
+            and read is not None
+            and read.content is not None
+        ):
+            assert read.extension is not None
+            kept.append(
+                drive.KeptFile(
+                    len(files),
+                    read.extension,
+                    CONTENT_TYPES[read.extension],
+                    read.content,
+                )
+            )
         files.append(entry)
     return files, kept
 
@@ -197,7 +242,7 @@ def _answer(
 @dataclass(frozen=True)
 class Reading:
     """The browser's reading of one taken OE: the Drive file ID the preview
-    shows, the SHA-256 of the bytes it read, and the OE table."""
+    shows, the SHA-256 of the bytes it holds, and the OE table it chose."""
 
     file_id: str
     sha256: str
@@ -217,14 +262,17 @@ def taken_files(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-def _stored_name(name: str) -> str:
+def _stored_name(name: str, extension: str) -> str:
     """A Drive name as a file name: Drive allows slashes and needs no
-    extension; the bytes kept are an XLSX."""
+    extension; it ends in the extension of the bytes kept (a Google Sheet's
+    export is an XLSX)."""
     clean = "".join("-" if c in "/\\" else c for c in name if c.isprintable())
     stem = clean.strip()
-    if stem.lower().endswith(".xlsx"):
-        stem = stem[:-5]
-    return (stem.strip() or "OE")[:250] + ".xlsx"
+    for known in (".xlsx", ".xlsm", ".xls"):
+        if stem.lower().endswith(known):
+            stem = stem[: -len(known)]
+            break
+    return (stem.strip() or "OE")[:250] + "." + extension
 
 
 def take(
@@ -263,8 +311,8 @@ def take(
         _, content = drive.read_file(db, files_store, kept.id)
         drafts.append(
             NewHistorical(
-                filename=_stored_name(file["name"]),
-                content_type=XLSX,
+                filename=_stored_name(file["name"], kept.extension),
+                content_type=CONTENT_TYPES[kept.extension],
                 content=content,
                 sheet=reading.sheet,
             )

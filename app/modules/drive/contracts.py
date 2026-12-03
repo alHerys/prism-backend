@@ -33,6 +33,7 @@ FileProblem = Literal[
     "DUPLICATE",
     "NOT_INPUT",
     "CHANGED_WHILE_READING",
+    "NOT_READ",
 ]
 FileFormat = Literal["PDF", "XLSX", "GOOGLE_SHEET", "FOLDER", "OTHER"]
 FileRole = Literal["OE", "FORM_A5", "VENDOR_BID", "OTHER"]
@@ -42,18 +43,30 @@ SHORTCUT_MIME = "application/vnd.google-apps.shortcut"
 SHEET_MIME = "application/vnd.google-apps.spreadsheet"
 PDF_MIME = "application/pdf"
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+XLSM_MIME = "application/vnd.ms-excel.sheet.macroEnabled.12"
+XLS_MIME = "application/vnd.ms-excel"
 
 
 def format_of(mime_type: str) -> FileFormat:
     if mime_type == PDF_MIME:
         return "PDF"
-    if mime_type == XLSX_MIME:
+    # An Excel workbook: .xlsx, .xlsm or .xls, whatever the letter case.
+    if mime_type.lower() in {m.lower() for m in (XLSX_MIME, XLSM_MIME, XLS_MIME)}:
         return "XLSX"
     if mime_type == SHEET_MIME:
         return "GOOGLE_SHEET"
     if mime_type == FOLDER_MIME:
         return "FOLDER"
     return "OTHER"
+
+
+def exported_name(name: str) -> str:
+    """The name of a workbook with an extension: a Google Sheet's has none and
+    is kept as the XLSX it was exported to. The reader tells .xls apart by
+    its bytes, not its name."""
+    if name.lower().endswith((".xlsx", ".xlsm", ".xls")):
+        return name
+    return f"{name}.xlsx"
 
 
 @dataclass(frozen=True)

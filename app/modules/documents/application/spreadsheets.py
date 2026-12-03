@@ -80,6 +80,8 @@ class NewSpreadsheet:
     role: DocumentRole
     vendor_id: uuid.UUID | None
     filename: str
+    # `xlsx`, `xlsm` or `xls`, and its content type: the file is kept as it is.
+    extension: str
     content_type: str
     content: bytes
     # The browser's reading of the chosen table, already shape-checked.
@@ -144,7 +146,7 @@ def upload(
         )
 
     document_id = uuid.uuid4()
-    key = original_key(document_id, "xlsx")
+    key = original_key(document_id, new.extension)
     try:
         # Written before the rows: a failed commit leaves an unreferenced file,
         # never a row without its file.

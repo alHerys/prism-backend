@@ -5,11 +5,14 @@ Everything here runs inside one database transaction; the reading of Drive
 itself is in `checks.py`. Every Akun sees every Pengadaan (DEC-026).
 """
 
+from __future__ import annotations
+
+import dataclasses
 import hashlib
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
@@ -24,6 +27,7 @@ from app.modules.documents.infrastructure.tables import (
 from app.modules.procurement.application import service as procurement
 from app.modules.procurement.infrastructure.tables import ProcurementRow, VendorRow
 
+from ..contracts import DriveItem, Shortcut
 from ..domain.links import folder_url
 from ..domain.preview import taken_files, vendor_key
 from ..infrastructure.tables import (
@@ -53,12 +57,100 @@ def source_url(file_id: uuid.UUID) -> str:
 # --- checks -------------------------------------------------------------------
 
 
+# Where a readable file stood at the last pengambilan ("Periksa lagi").
+Before = Literal["NEW", "CHANGED", "NOT_READ", "NOT_CHOSEN", "READ"]
+# A chosen file not read for a reason trying again may mend: it shows "Berkas
+# belum bisa dibaca." with Coba lagi, and is "Belum terbaca" at "Periksa lagi".
+NOT_READ_PROBLEMS = ("NOT_READ", "NOT_DOWNLOADABLE", "CHANGED_WHILE_READING")
+
+
+def failed(entry: dict[str, Any]) -> bool:
+    """A FolderFile of a chosen file that was not read and may be read again."""
+    return bool(entry.get("not_read")) or entry["problem"] in NOT_READ_PROBLEMS
+
+
 @dataclass(frozen=True)
 class Baseline:
-    """What a "Periksa lagi" compares with: the folder at that pengambilan."""
+    """What a "Periksa lagi" compares with: the folder at that pengambilan,
+    `{id: {version, state}}`."""
 
     take_id: uuid.UUID
-    versions: dict[str, str]
+    entries: dict[str, dict[str, str]]
+
+    def before(self, item_id: str, version: str | None) -> Before:
+        """NEW, CHANGED, NOT_READ (chosen and not read), NOT_CHOSEN, or READ
+        (read and unchanged). A file not chosen stays so, changed or not."""
+        entry = self.entries.get(item_id)
+        if entry is None:
+            return "NEW"
+        # Checks before the choice of files read every file they listed.
+        state = entry.get("state", "READ")
+        if state in ("NOT_CHOSEN", "NOT_READ"):
+            return state
+        return "READ" if entry["version"] == version else "CHANGED"
+
+
+@dataclass(frozen=True)
+class ListedItem:
+    """An item of a listed Folder Pengadaan (§19.1)."""
+
+    item: DriveItem
+    format: str
+    # The version "Periksa lagi" compares: a shortcut's target's.
+    version: str
+    readable: bool
+    before: Before | None
+    chosen: bool
+
+    def data(self) -> dict[str, Any]:
+        return {
+            "item": dataclasses.asdict(self.item),
+            "format": self.format,
+            "version": self.version,
+            "readable": self.readable,
+            "before": self.before,
+            "chosen": self.chosen,
+        }
+
+    @staticmethod
+    def of(data: dict[str, Any]) -> ListedItem:
+        item = data["item"]
+        shortcut = item.get("shortcut")
+        return ListedItem(
+            item=DriveItem(
+                **{**item, "shortcut": Shortcut(**shortcut) if shortcut else None}
+            ),
+            format=data["format"],
+            version=data["version"],
+            readable=data["readable"],
+            before=data["before"],
+            chosen=data["chosen"],
+        )
+
+    def shown(self) -> dict[str, Any]:
+        entry: dict[str, Any] = {
+            "id": self.item.id,
+            "name": self.item.name,
+            "format": self.format,
+            "readable": self.readable,
+            "chosen": self.chosen,
+        }
+        if self.before is not None:
+            entry["before"] = self.before
+        return entry
+
+
+@dataclass(frozen=True)
+class Chosen:
+    """What reading the chosen files of a check needs."""
+
+    folder_id: str
+    folder_name: str
+    items: list[ListedItem]
+    file_ids: list[str]
+    # Coba lagi: the answer and the listing of the reading before.
+    files: list[dict[str, Any]]
+    listing: list[dict[str, Any]]
 
 
 def start_check(
@@ -80,9 +172,7 @@ def start_check(
             raise DriveError("DRIVE_TAKE_NOT_FOUND", 404)
         check = db.get(DriveCheckRow, take.check_id)
         assert check is not None and check.listing is not None
-        baseline = Baseline(
-            take.id, {entry["id"]: entry["version"] for entry in check.listing}
-        )
+        baseline = Baseline(take.id, {entry["id"]: entry for entry in check.listing})
     row = DriveCheckRow(
         procurement_id=procurement_id,
         link=link.strip()[:2000],
@@ -100,27 +190,134 @@ def start_check(
     return row.id, baseline
 
 
-def record_progress(db: Session, check_id: uuid.UUID, read: int, total: int) -> bool:
+def record_progress(
+    db: Session,
+    check_id: uuid.UUID,
+    read: int,
+    total: int,
+    files: list[dict[str, Any]] | None = None,
+) -> bool:
     """False when the check is no longer running (Batal, or found dead)."""
     result = db.execute(
         update(DriveCheckRow)
         .where(DriveCheckRow.id == check_id, DriveCheckRow.status == "RUNNING")
-        .values(read_count=read, total_count=total, heartbeat_at=datetime.now(UTC))
+        .values(
+            read_count=read,
+            total_count=total,
+            reading=files,
+            heartbeat_at=datetime.now(UTC),
+        )
     )
     return result.rowcount == 1  # pyright: ignore[reportAttributeAccessIssue]
 
 
+def finish_listing(
+    db: Session,
+    check_id: uuid.UUID,
+    *,
+    folder_id: str,
+    folder_name: str,
+    items: list[ListedItem],
+) -> bool:
+    """The folder is listed; the check waits for the Evaluator's choice.
+    False when it was cancelled meanwhile."""
+    row = db.get(DriveCheckRow, check_id, with_for_update=True)
+    if row is None or row.status != "RUNNING":
+        return False
+    row.status = "LISTED"
+    row.folder_id = folder_id
+    row.folder_name = folder_name[:1000]
+    row.items = [item.data() for item in items]
+    row.heartbeat_at = datetime.now(UTC)
+    return True
+
+
+def choose(
+    db: Session, procurement_id: uuid.UUID, check_id: uuid.UUID, file_ids: list[str]
+) -> Chosen:
+    """ "Baca N berkas", or Coba lagi on files of a finished check: the check
+    runs again on these files only."""
+    row = _check_of(db, procurement_id, check_id, lock=True)
+    if row.status not in ("LISTED", "READY") or row.items is None:
+        raise DriveError("DRIVE_CHECK_NOT_READY", 409)
+    if row.status == "READY" and db.scalar(
+        select(DriveTakeRow.id).where(DriveTakeRow.check_id == row.id)
+    ):
+        raise DriveError("DRIVE_CHECK_TAKEN", 409)
+    items = [ListedItem.of(data) for data in row.items]
+    readable = {item.item.id for item in items if item.readable}
+    wanted = set(file_ids)
+    if not wanted:
+        raise DriveError("NOTHING_CHOSEN")
+    if not wanted <= readable:
+        raise DriveError("DRIVE_FILE_NOT_LISTED")
+    if row.status == "READY" and not wanted <= {
+        entry["id"] for entry in row.files or [] if failed(entry)
+    }:
+        # Coba lagi reads again only files that could not be read.
+        raise DriveError("DRIVE_FILE_NOT_FAILED")
+    assert row.folder_id is not None and row.folder_name is not None
+    chosen = Chosen(
+        folder_id=row.folder_id,
+        folder_name=row.folder_name,
+        items=items,
+        file_ids=[item.item.id for item in items if item.item.id in wanted],
+        files=list(row.files or []) if row.status == "READY" else [],
+        listing=list(row.listing or []) if row.status == "READY" else [],
+    )
+    row.status = "RUNNING"
+    row.read_count = 0
+    row.total_count = len(chosen.file_ids)
+    row.reading = None
+    row.finished_at = None
+    row.heartbeat_at = datetime.now(UTC)
+    return chosen
+
+
+def earlier_readings(db: Session, procurement_id: uuid.UUID) -> dict[str, Any]:
+    """What checks of this Pengadaan read before, by SHA-256 of the bytes:
+    the listing entries that keep a Form A5 candidate (`form_a5`, null when
+    nothing was found) or the Vendor the AI named (`vendor_found`), newest
+    first. A file chosen again is not sent to a reader again."""
+    readings: dict[str, Any] = {}
+    for listing in db.scalars(
+        select(DriveCheckRow.listing)
+        .where(
+            DriveCheckRow.procurement_id == procurement_id,
+            DriveCheckRow.status == "READY",
+        )
+        .order_by(DriveCheckRow.finished_at.desc())
+    ):
+        for entry in listing or []:
+            if entry.get("sha256"):
+                readings.setdefault(entry["sha256"], entry)
+    return readings
+
+
 def fail_check(db: Session, check_id: uuid.UUID, code: str) -> None:
+    """A check that stopped answers FAILED; Coba lagi on an answered check
+    (it has `files`) that stopped leaves that answer as it was."""
+    running = (DriveCheckRow.id == check_id, DriveCheckRow.status == "RUNNING")
     db.execute(
         update(DriveCheckRow)
-        .where(DriveCheckRow.id == check_id, DriveCheckRow.status == "RUNNING")
+        .where(*running, DriveCheckRow.files.is_(None))
         .values(status="FAILED", error_code=code, finished_at=datetime.now(UTC))
+    )
+    db.execute(
+        update(DriveCheckRow)
+        .where(*running, DriveCheckRow.files.is_not(None))
+        .values(status="READY", reading=None, finished_at=datetime.now(UTC))
     )
 
 
 def cancel_check(db: Session, procurement_id: uuid.UUID, check_id: uuid.UUID) -> None:
+    """Batal. On Coba lagi it only stops that reading: the answer stays."""
     row = _check_of(db, procurement_id, check_id)
-    if row.status == "RUNNING":
+    if row.status == "RUNNING" and row.files is not None:
+        row.status = "READY"
+        row.reading = None
+        row.finished_at = datetime.now(UTC)
+    elif row.status in ("RUNNING", "LISTED"):
         row.status = "CANCELLED"
         row.finished_at = datetime.now(UTC)
 
@@ -183,6 +380,9 @@ class KeptFile:
     extension: str
     content_type: str
     content: bytes
+    # False keeps the bytes (and the reading that goes with them) without
+    # offering them: a workbook read and found to be no input.
+    served: bool = True
 
 
 def finish_check(
@@ -225,8 +425,10 @@ def finish_check(
                 storage_key=key,
             )
         )
-        file["source_url"] = source_url(file_id)
+        if entry.served:
+            file["source_url"] = source_url(file_id)
     row.status = "READY"
+    row.reading = None
     row.folder_id = folder_id
     row.folder_name = folder_name[:1000]
     row.listing = listing
@@ -270,7 +472,7 @@ def read_check(
     """A running check's progress, or its FolderCheck (§19.1)."""
     row = _check_of(db, procurement_id, check_id)
     answer = check_answer(db, row)
-    if answer["status"] == "READY":
+    if answer["status"] in ("READY", "LISTED"):
         assert row.folder_id is not None
         answer["used_by"] = _used_by(db, procurement_id, row.folder_id)
     return answer
@@ -283,10 +485,21 @@ def check_answer(db: Session, row: DriveCheckRow) -> dict[str, Any]:
         fail_check(db, row.id, "CHECK_INTERRUPTED")
         db.refresh(row)
     if row.status == "RUNNING":
+        progress: dict[str, Any] = {"read": row.read_count, "total": row.total_count}
+        if row.reading is not None:
+            progress["files"] = row.reading
+        return {"status": "RUNNING", "check_id": str(row.id), "progress": progress}
+    if row.status == "LISTED":
+        assert row.folder_id is not None and row.folder_name is not None
         return {
-            "status": "RUNNING",
+            "status": "LISTED",
             "check_id": str(row.id),
-            "progress": {"read": row.read_count, "total": row.total_count},
+            "folder": {
+                "id": row.folder_id,
+                "name": row.folder_name,
+                "url": folder_url(row.folder_id),
+            },
+            "items": [ListedItem.of(data).shown() for data in row.items or []],
         }
     if row.status != "READY":
         return {
@@ -418,10 +631,13 @@ def take(
     chosen = taken_files(check.files or [], oe_file_id)
     if not chosen:
         raise DriveError("NOTHING_TO_TAKE")
+    # Coba lagi keeps a file again: the last bytes kept are the ones shown.
     stored = {
         row.drive_file_id: row
         for row in db.scalars(
-            select(DriveFileRow).where(DriveFileRow.check_id == check.id)
+            select(DriveFileRow)
+            .where(DriveFileRow.check_id == check.id)
+            .order_by(DriveFileRow.created_at)
         )
     }
     assert check.link is not None
@@ -626,7 +842,26 @@ def stored_for_upload(
 ) -> tuple[str, bytes]:
     """The kept bytes of a folder file of this Pengadaan, when they are the
     bytes the browser read (same SHA-256). Returns the extension and bytes."""
-    row, content = read_file(db, files_store, file_id)
-    if row.procurement_id != procurement_id or row.sha256 != sha256.lower():
+    row, content = _kept_as_held(db, files_store, file_id, sha256)
+    if row.procurement_id != procurement_id:
         raise DriveError("DRIVE_FILE_MISMATCH", 409)
     return row.extension, content
+
+
+def stored_for_reading(
+    db: Session, files_store: OriginalFiles, file_id: uuid.UUID, sha256: str
+) -> tuple[str, bytes]:
+    """The kept bytes of a folder file, when they are the bytes the browser
+    holds (same SHA-256), for the spreadsheet reader. Any Akun may, as for
+    the file's `source_url` (DEC-026). Returns the extension and bytes."""
+    row, content = _kept_as_held(db, files_store, file_id, sha256)
+    return row.extension, content
+
+
+def _kept_as_held(
+    db: Session, files_store: OriginalFiles, file_id: uuid.UUID, sha256: str
+) -> tuple[DriveFileRow, bytes]:
+    row, content = read_file(db, files_store, file_id)
+    if row.sha256 != sha256.lower():
+        raise DriveError("DRIVE_FILE_MISMATCH", 409)
+    return row, content

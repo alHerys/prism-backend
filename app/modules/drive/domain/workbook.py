@@ -13,6 +13,8 @@ from posixpath import join, normpath
 from defusedxml import ElementTree
 
 from ...documents.infrastructure.validation import DOC_REL_NS, SHEET_NS
+from ...price_deviation.contracts import ValueStatus
+from ...price_deviation.infrastructure.xlsx_parser import WorkbookSheet
 
 NS = f"{{{SHEET_NS}}}"
 REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
@@ -25,13 +27,18 @@ def _text(node) -> str:
     return "".join(t.text or "" for t in node.iter(f"{NS}t"))
 
 
-def _targets(archive: zipfile.ZipFile) -> dict[str, str]:
+def _targets(archive: zipfile.ZipFile, kind: str) -> dict[str, str]:
+    """The workbook's parts of relationship type `kind`, by relationship ID.
+    Only worksheets and shared strings are read: the validator bounds those
+    and leaves the rest of the file unopened."""
     rels = ElementTree.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
     return {
         rel.get("Id", ""): normpath(join("xl", rel.get("Target", "")))
         if not (rel.get("Target") or "").startswith("/")
         else (rel.get("Target") or "").lstrip("/")
         for rel in rels.iter(f"{REL}Relationship")
+        if rel.get("Type") == f"{DOC_REL_NS}/{kind}"
+        and rel.get("TargetMode") != "External"
     }
 
 
@@ -41,11 +48,9 @@ def rows(content: bytes) -> list[list[str]]:
     found: list[list[str]] = []
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         names = set(archive.namelist())
-        targets = _targets(archive)
+        targets = _targets(archive, "worksheet")
         shared: list[str] = []
-        strings = next(
-            (t for t in targets.values() if t.endswith("sharedStrings.xml")), None
-        )
+        strings = next(iter(_targets(archive, "sharedStrings").values()), None)
         if strings in names:
             root = ElementTree.fromstring(archive.read(strings))
             shared = [_text(item) for item in root.iter(f"{NS}si")]
@@ -80,6 +85,23 @@ def _cell(cell, shared: list[str]) -> str:
     else:
         return ""
     return " ".join(text.split())[:MAX_CELL]
+
+
+def sheet_text(
+    sheets: tuple[WorkbookSheet, ...],
+) -> tuple[list[str], list[list[str]]]:
+    """The worksheet names and the rows of text, as `rows` gives them, of a
+    workbook already read (an .xls)."""
+    found: list[list[str]] = []
+    for sheet in sheets:
+        lines: dict[int, list[str]] = {}
+        for cell in sheet.cells:
+            text = " ".join((cell.text or "").split())[:MAX_CELL]
+            if cell.status == ValueStatus.TEXT and text:
+                lines.setdefault(cell.row, []).append(text)
+        found.extend(lines.values())
+    names = [sheet.name[:200] for sheet in sheets if sheet.name.strip()]
+    return names, found[:MAX_LINES]
 
 
 def line(row: list[str]) -> str:

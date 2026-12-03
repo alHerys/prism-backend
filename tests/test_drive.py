@@ -14,7 +14,13 @@ from fastapi.testclient import TestClient
 from app.core.config import Settings
 from app.main import create_app
 from app.modules.documents.infrastructure.validation import DOC_REL_NS, SHEET_NS
-from app.modules.drive.contracts import PDF_MIME, SHEET_MIME, XLSX_MIME
+from app.modules.drive.contracts import (
+    PDF_MIME,
+    SHEET_MIME,
+    XLS_MIME,
+    XLSM_MIME,
+    XLSX_MIME,
+)
 from app.modules.extraction.contracts import (
     ExtractionFailed,
     FormA5Candidate,
@@ -23,7 +29,9 @@ from app.modules.extraction.contracts import (
 from tests.drive_fake import FakeDrive
 from tests.test_document_validation import make_xlsx, workbook_parts
 from tests.test_spreadsheet_documents import FIX, SHEET
+from tests.test_spreadsheet_reading import RAB, macro_sheet, workbook
 from tests.test_stored_documents import HTTPS, PROCUREMENT, blank_pdf, code, figure
+from tests.xls_builder import XlsSheet, make_xls
 
 LINK = "https://drive.google.com/drive/folders/folder-a"
 
@@ -195,10 +203,46 @@ def wait(client, procurement_id, answer):
     raise AssertionError("check did not finish")
 
 
-def check(client, procurement_id, link=LINK, since=None):
+def listed(client, procurement_id, link=LINK, since=None):
+    """The folder listed, waiting for the files to be chosen (or failed)."""
     response = start(client, procurement_id, link, since)
     assert response.status_code == 202, response.text
     return wait(client, procurement_id, response.json())
+
+
+def start_reading(client, procurement_id, link=LINK, since=None, file_ids=None):
+    """Lists the folder and starts reading the files chosen (by default those
+    the choice starts with); answers the running check."""
+    answer = listed(client, procurement_id, link, since)
+    assert answer["status"] == "LISTED", answer
+    if file_ids is None:
+        file_ids = [item["id"] for item in answer["items"] if item["chosen"]]
+    response = client.post(
+        f"/api/procurements/{procurement_id}/drive/checks/{answer['check_id']}/read",
+        json={"file_ids": file_ids},
+    )
+    assert response.status_code == 202, response.text
+    return response.json()
+
+
+def check(client, procurement_id, link=LINK, since=None):
+    """Periksa folder with the files the choice starts with."""
+    answer = listed(client, procurement_id, link, since)
+    if answer["status"] != "LISTED":
+        return answer
+    return wait(
+        client, procurement_id, start_reading_listed(client, procurement_id, answer)
+    )
+
+
+def start_reading_listed(client, procurement_id, answer):
+    file_ids = [item["id"] for item in answer["items"] if item["chosen"]]
+    response = client.post(
+        f"/api/procurements/{procurement_id}/drive/checks/{answer['check_id']}/read",
+        json={"file_ids": file_ids},
+    )
+    assert response.status_code == 202, response.text
+    return response.json()
 
 
 def by_name(answer):
@@ -445,9 +489,7 @@ def test_a_mixed_folder_answers_every_file_with_its_candidates_and_problems(
         **problems,
         "Penawaran-Karang-Bahari-Fiktif (1).xlsx": "DUPLICATE",
         "Perhitungan HEA.xlsx": "NOT_INPUT",
-        "Foto lokasi.jpg": "UNSUPPORTED_FORMAT",
         "Gambar teknis.pdf": "TOO_LARGE",
-        "Lampiran": "SUBFOLDER",
         "Pintasan Form A5": "BROKEN_SHORTCUT",
         "Form-A5-Terkunci.pdf": "NOT_DOWNLOADABLE",
         "Form-A5-Ditolak.pdf": "NOT_DOWNLOADABLE",
@@ -456,11 +498,8 @@ def test_a_mixed_folder_answers_every_file_with_its_candidates_and_problems(
         "Penawaran Besar": "TOO_LARGE",
         "Pintasan Penawaran": "DUPLICATE",
     }
-    assert (
-        files["Lampiran"]["format"] == "FOLDER"
-        and files["Lampiran"]["byte_size"] is None
-    )
-    assert files["Foto lokasi.jpg"]["format"] == "OTHER"
+    # A subfolder and a picture are listed, never chosen, so never answered.
+    assert "Lampiran" not in files and "Foto lokasi.jpg" not in files
     # Only usable files are kept and served; never a Google address.
     for f in answer["files"]:
         assert (f["source_url"] is not None) == (
@@ -480,6 +519,68 @@ def test_a_mixed_folder_answers_every_file_with_its_candidates_and_problems(
         "Penawaran%20Lumut%20Samudra%20Fiktif.xlsx"
         in exported.headers["content-disposition"]
     )
+
+
+def test_an_xlsm_and_an_xls_in_the_folder_are_read_and_kept_as_they_are(
+    first, procurement, drive, reader
+):
+    macro_oe = workbook(RAB, macro_sheet("Makro1"), macros=True)
+    old_bid = make_xls(
+        XlsSheet(
+            "Penawaran",
+            cells={
+                (0, 1): "RINCIAN PENAWARAN HARGA",
+                (2, 1): "PT. KARANG BAHARI FIKTIF",
+            },
+        ),
+        XlsSheet("Grafik", kind=2),
+        vba_project=True,
+    )
+    # Drive has written the macro workbook's type in lower case too.
+    drive.file(
+        "folder-a", "f-oe", "OE-Perbaikan-Dermaga.xlsm", XLSM_MIME.lower(), macro_oe
+    )
+    drive.file(
+        "folder-a",
+        "f-a5-karang",
+        "Form-A5-Karang.pdf",
+        PDF_MIME,
+        reader.knows(a5("PT Karang Bahari Fiktif"), "PT Karang Bahari Fiktif"),
+    )
+    drive.file("folder-a", "f-bid", "Penawaran Karang", XLS_MIME, old_bid)
+
+    files = by_name(check(first, procurement))
+
+    oe, bid = files["OE-Perbaikan-Dermaga.xlsm"], files["Penawaran Karang"]
+    assert [
+        {k: f[k] for k in ("format", "role", "vendor_name", "problem", "sheets")}
+        for f in (oe, bid)
+    ] == [
+        {
+            "format": "XLSX",
+            "role": "OE",
+            "vendor_name": None,
+            "problem": None,
+            "sheets": ["RAB"],
+        },
+        {
+            "format": "XLSX",
+            "role": "VENDOR_BID",
+            "vendor_name": "PT Karang Bahari Fiktif",
+            "problem": None,
+            "sheets": ["Penawaran"],
+        },
+    ]
+    for f, content, content_type, name in (
+        (oe, macro_oe, XLSM_MIME, "OE-Perbaikan-Dermaga.xlsm"),
+        (bid, old_bid, XLS_MIME, "Penawaran%20Karang.xls"),
+    ):
+        served = first.get(f["source_url"])
+        assert (served.content, served.headers["content-type"]) == (
+            content,
+            content_type,
+        )
+        assert name in served.headers["content-disposition"]
 
 
 def bid_vendors(answer):
@@ -623,18 +724,31 @@ def test_a_check_reports_its_progress_and_batal_stops_it(
     standard_folder(drive, reader)
     gate = asyncio.Event()
     drive.gate = gate
-    started = start(first, procurement).json()
+    started = start_reading(first, procurement)
     assert started["status"] == "RUNNING"
     path = f"/api/procurements/{procurement}/drive/checks/{started['check_id']}"
     for _ in range(300):
         progress = first.get(path).json()
-        if progress["progress"]["total"]:
+        files = progress["progress"].get("files", [])
+        if files and all(file["state"] == "READING" for file in files):
             break
         time.sleep(0.01)
+    # Each file is being downloaded: the first step under way.
     assert progress == {
         "status": "RUNNING",
         "check_id": started["check_id"],
-        "progress": {"read": 0, "total": 3},
+        "progress": {
+            "read": 0,
+            "total": 3,
+            "files": [
+                {"id": file_id, "name": name, "state": "READING", "step": None}
+                for file_id, name in (
+                    ("f-oe", "OE-Perbaikan-Dermaga.xlsx"),
+                    ("f-a5-karang", "Form-A5-Karang.pdf"),
+                    ("f-bid-karang", "Penawaran-Karang-Bahari-Fiktif.xlsx"),
+                )
+            ],
+        },
     }
     assert first.delete(path).status_code == 204
     assert first.get(path).json() == {
@@ -973,13 +1087,14 @@ def test_periksa_lagi_reads_only_new_or_changed_files(
     ]
     downloads = [c for c in drive.calls if c[0] == "download"][len(downloads_before) :]
     assert sorted(c[1] for c in downloads) == ["f-a5-lumut", "f-bid-karang"]
-    # Nothing new since then: an empty answer, not an empty folder.
+    # Nothing new since then: nothing starts chosen, not an empty folder.
     taken = take(first, again["check_id"]).json()["batch_id"]
     for item in overview(first)["batches"][-1]["items"]:
         if item["file"]["role"] == "FORM_A5":
             first.post(f"/api/drive/batches/{taken}/items/{item['file']['id']}/skip")
-    quiet = check(first, procurement, since=taken)
-    assert quiet["status"] == "READY" and quiet["files"] == []
+    quiet = listed(first, procurement, since=taken)
+    assert quiet["status"] == "LISTED"
+    assert [item for item in quiet["items"] if item["chosen"]] == []
 
 
 def test_ganti_link_forgets_the_folder_of_the_pengadaan(
@@ -1015,8 +1130,8 @@ def test_periksa_lagi_sees_a_new_version_behind_a_shortcut(
     )
     answer = check(first, procurement)
     batch_id = take(first, answer["check_id"]).json()["batch_id"]
-    quiet = check(first, procurement, since=batch_id)
-    assert quiet["files"] == []
+    quiet = listed(first, procurement, since=batch_id)
+    assert [item for item in quiet["items"] if item["chosen"]] == []
     drive.change("elsewhere", book(marker="lm-2"))
     again = check(first, procurement, since=batch_id)
     assert [(f["id"], f["change"], f["version"]) for f in again["files"]] == [

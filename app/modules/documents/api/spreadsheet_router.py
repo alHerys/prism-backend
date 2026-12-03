@@ -1,17 +1,16 @@
-"""OE and Rincian Penawaran: upload with the browser's reading, read the
-table, save and confirm. Removal and the original file share the document
-routes (`stored_router`).
+"""OE and Rincian Penawaran: upload with the reading, read the table, save
+and confirm. Removal and the original file share the document routes
+(`stored_router`).
 
-The upload is one JSON body holding the XLSX (base64) and the table the
-browser read from it, so the file and its candidate are stored in one
-transaction; the backend has no multipart parser. The body is bounded before
-it is decoded.
+The upload is one JSON body holding the workbook (.xlsx, .xlsm or .xls,
+base64, kept as it is) and the table read from it, so the file and its
+candidate are stored in one transaction; the backend has no multipart parser.
+The body is bounded before it is decoded.
 """
 
 import base64
 import binascii
 import json
-import math
 import unicodedata
 import uuid
 from typing import Annotated, Any, Literal
@@ -31,11 +30,17 @@ from app.modules.price_deviation.application import stored as price_deviation
 from ..application import spreadsheets, stored
 from ..contracts import DocumentError, DocumentRole
 from ..domain.spreadsheet import Edit
-from ..infrastructure.validation import XLSX_MIME, StructuralContentValidator
+from ..infrastructure.validation import (
+    SPREADSHEET_TYPES,
+    StructuralContentValidator,
+    kept_extension,
+    spreadsheet_kind,
+)
 from ..spreadsheet_contracts import Sheet
 from .stored_router import (
     DocumentOut,
     SpreadsheetSummaryOut,
+    base64_limit,
     document_json,
     read_bounded_body,
     spreadsheet_json,
@@ -73,7 +78,7 @@ class DriveFileIn(BaseModel):
 
 class SpreadsheetUploadIn(BaseModel):
     """`sheet` is the browser's `SpreadsheetSheet` of the chosen table. The
-    XLSX comes as `content` (base64), or as `drive_file` when PRISM already
+    workbook comes as `content` (base64), or as `drive_file` when PRISM already
     keeps it from a Folder Pengadaan; exactly one of them."""
 
     model_config = ConfigDict(extra="forbid")
@@ -84,7 +89,7 @@ class SpreadsheetUploadIn(BaseModel):
     # Ganti OE only: the current OE and the revision the page saw.
     replaces: ReplacesIn | None = None
     filename: Annotated[str, Field(max_length=1024)]
-    # The original XLSX, base64.
+    # The original .xlsx, .xlsm or .xls, base64.
     content: str | None = None
     drive_file: DriveFileIn | None = None
     sheet: Sheet
@@ -103,7 +108,7 @@ def _filename(value: str) -> str:
 
 
 def _upload_limit(max_upload: int) -> int:
-    return 4 * math.ceil(max_upload / 3) + SHEET_BYTES + 64 * 1024
+    return base64_limit(max_upload) + SHEET_BYTES + 64 * 1024
 
 
 def _parse(body: bytes) -> tuple[SpreadsheetUploadIn, dict[str, Any]]:
@@ -131,19 +136,18 @@ async def upload_spreadsheet(
     db: SessionDep,
     account: CurrentAccount,
 ) -> dict:
-    """Uploads an OE or a Rincian Penawaran XLSX with the table the browser
-    read from it. A second OE needs `replaces`; a newer Rincian Penawaran
+    """Uploads an OE or a Rincian Penawaran workbook with the table read
+    from it. A second OE needs `replaces`; a newer Rincian Penawaran
     replaces the Vendor's older one."""
     settings = request.app.state.settings
-    body = await read_bounded_body(request, _upload_limit(settings.max_upload_bytes))
+    body = await read_bounded_body(
+        request, _upload_limit(settings.max_spreadsheet_bytes)
+    )
     upload, sheet = await run_in_threadpool(_parse, body)
     if upload.role not in (DocumentRole.OE, DocumentRole.VENDOR_BID):
         raise DocumentError("INVALID_DOCUMENT_ROLE")
     name = _filename(upload.filename)
-    validator = StructuralContentValidator()
-    extension, content_type = validator.describe(name, XLSX_MIME)
-    if extension != "xlsx":
-        raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
+    extension, _ = spreadsheet_kind(name)
     if (upload.content is None) == (upload.drive_file is None):
         raise DocumentError("INVALID_SHEET")
     if upload.role == DocumentRole.OE:
@@ -159,16 +163,19 @@ async def upload_spreadsheet(
             drive_file.id,
             drive_file.sha256,
         )
-        if extension != "xlsx":
+        if extension not in SPREADSHEET_TYPES:
             raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
     else:
         try:
             content = base64.b64decode(upload.content or "", validate=True)
         except (binascii.Error, ValueError) as exc:
             raise DocumentError("DOCUMENT_UNREADABLE") from exc
-    if len(content) > settings.max_upload_bytes:
+    if len(content) > settings.max_spreadsheet_bytes:
         raise DocumentError("DOCUMENT_TOO_LARGE", 413)
-    await run_in_threadpool(validator.validate, content, "xlsx")
+    await run_in_threadpool(StructuralContentValidator().validate, content, extension)
+    # Kept as what it is, whatever its name says.
+    extension = kept_extension(content, extension)
+    content_type = SPREADSHEET_TYPES[extension]
     document_id = await run_in_threadpool(
         spreadsheets.upload,
         db,
@@ -179,6 +186,7 @@ async def upload_spreadsheet(
             role=DocumentRole(upload.role),
             vendor_id=upload.vendor_id,
             filename=name,
+            extension=extension,
             content_type=content_type,
             content=content,
             sheet=sheet,

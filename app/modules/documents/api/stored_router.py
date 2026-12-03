@@ -6,6 +6,7 @@ only.
 """
 
 import logging
+import math
 import uuid
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -28,7 +29,7 @@ from ..application.ports import OriginalFiles, StorageUnavailable
 from ..contracts import DocumentError, DocumentRole
 from ..infrastructure.validation import (
     PDF_MIME,
-    XLSX_MIME,
+    SPREADSHEET_TYPES,
     StructuralContentValidator,
     decode_filename,
 )
@@ -230,6 +231,11 @@ def document_json(document: stored.StoredDocument) -> dict:
     }
 
 
+def base64_limit(max_upload: int) -> int:
+    """Characters of a file of `max_upload` bytes once written in base64."""
+    return 4 * math.ceil(max_upload / 3)
+
+
 async def read_bounded_body(request: Request, limit: int) -> bytes:
     """Counts the actual stream; Content-Length only allows an early refusal."""
     length = request.headers.get("content-length")
@@ -330,7 +336,9 @@ def list_documents(procurement_id: uuid.UUID, db: SessionDep) -> dict:
 @router.get(
     "/procurements/{procurement_id}/documents/{document_id}/content",
     response_class=Response,
-    responses={200: {"content": {PDF_MIME: {}, XLSX_MIME: {}}}},
+    responses={
+        200: {"content": {PDF_MIME: {}, **{t: {} for t in SPREADSHEET_TYPES.values()}}}
+    },
 )
 def download_original(
     procurement_id: uuid.UUID,

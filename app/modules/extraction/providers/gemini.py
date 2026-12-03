@@ -45,6 +45,7 @@ from ..contracts import (
     ProviderOutput,
 )
 from ..printed import printed_decimal
+from ..structured import StructuredReply, StructuredRequest, Usage
 
 logger = logging.getLogger("app.extraction.gemini")
 R = TypeVar("R")
@@ -335,6 +336,27 @@ def _read_vendor(raw: bytes) -> str | None:
     return name
 
 
+def _usage(raw: bytes, model: str) -> Usage:
+    """The tokens of one reply (`usageMetadata`); a count it lacks stays None.
+    Thinking tokens are counted apart from the answer's output tokens."""
+    try:
+        meta = json.loads(raw).get("usageMetadata")
+    except ValueError, AttributeError, RecursionError:
+        meta = None
+    meta = meta if isinstance(meta, dict) else {}
+
+    def count(key: str) -> int | None:
+        value = meta.get(key)
+        return value if type(value) is int and value >= 0 else None
+
+    return Usage(
+        model,
+        count("promptTokenCount"),
+        count("candidatesTokenCount"),
+        count("thoughtsTokenCount"),
+    )
+
+
 def _read_reply(raw: bytes) -> ProviderOutput:
     text = _answer_text(raw)
     try:
@@ -381,6 +403,7 @@ class GeminiProvider:
         deadline_seconds: float = 40,
         max_attempts: int = 3,
         concurrency: int = 4,
+        max_reply_bytes: int = MAX_REPLY_BYTES,
         transport: httpx.AsyncBaseTransport | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ):
@@ -390,6 +413,7 @@ class GeminiProvider:
         self.attempt_seconds = attempt_seconds
         self.deadline_seconds = deadline_seconds
         self.max_attempts = max(1, max_attempts)
+        self.max_reply_bytes = max_reply_bytes
         self.transport = transport
         self.sleep = sleep
         self._slots = asyncio.Semaphore(max(1, concurrency))
@@ -441,6 +465,33 @@ class GeminiProvider:
             ],
             "generationConfig": config,
         }
+
+    def _structured_body(self, request: StructuredRequest) -> dict:
+        config: dict[str, Any] = {
+            "responseMimeType": "application/json",
+            "responseJsonSchema": request.schema,
+            "maxOutputTokens": request.max_output_tokens,
+        }
+        if self.thinking_level:
+            config["thinkingConfig"] = {"thinkingLevel": self.thinking_level}
+        return {
+            "systemInstruction": {"parts": [{"text": request.instructions}]},
+            "contents": [{"role": "user", "parts": [{"text": request.content}]}],
+            "generationConfig": config,
+        }
+
+    def _read_structured(self, raw: bytes) -> StructuredReply:
+        usage = _usage(raw, self.model)
+        try:
+            data = json.loads(_answer_text(raw))
+        except (ExtractionFailed, ValueError, RecursionError) as exc:
+            raise ExtractionFailed("INVALID_EXTRACTION", usage) from exc
+        return StructuredReply(data=data, usage=usage)
+
+    async def generate(self, request: StructuredRequest) -> StructuredReply:
+        """One structured answer for a PRISM reader (`structured.py`), with the
+        same retries, time limits and cap on readings in flight."""
+        return await self._call(self._structured_body(request), self._read_structured)
 
     async def extract(self, content: bytes) -> ProviderOutput:
         return await self._call(self._body(content), _read_reply)
@@ -494,7 +545,7 @@ class GeminiProvider:
                 ) as response:
                     raw = bytearray()
                     async for chunk in response.aiter_bytes():
-                        if len(raw) + len(chunk) > MAX_REPLY_BYTES:
+                        if len(raw) + len(chunk) > self.max_reply_bytes:
                             raise ExtractionFailed("INVALID_EXTRACTION")
                         raw.extend(chunk)
                     status = response.status_code

@@ -29,6 +29,8 @@ class Item:
     material: Decimal | None
     services: Decimal | None
     location: str
+    # The spreadsheet reader's labels on its row ("Perlu dicek"): code, reason.
+    checks: tuple[tuple[str, str], ...] = ()
 
 
 def _printed(cell: dict[str, Any] | None) -> str | None:
@@ -61,6 +63,10 @@ def items_of(sheet: dict[str, Any]) -> list[Item]:
                 services=_amount(unit_price.get("services")),
                 location=f"{sheet['name']} · "
                 + (cells[0] if cells else f"baris {row['sourceRow']}"),
+                checks=tuple(
+                    (check["code"], check["reason"])
+                    for check in row.get("checks") or ()
+                ),
             )
         )
     return found

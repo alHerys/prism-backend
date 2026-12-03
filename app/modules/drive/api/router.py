@@ -32,6 +32,13 @@ class CheckIn(BaseModel):
     since_take_id: uuid.UUID | None = None
 
 
+class ReadIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    file_ids: Annotated[
+        list[Annotated[str, Field(max_length=200)]], Field(max_length=1000)
+    ]
+
+
 class TakeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     check_id: uuid.UUID
@@ -52,7 +59,8 @@ async def start_check(
     request: Request,
     account: CurrentAccount,
 ) -> dict[str, Any]:
-    """Starts "Periksa folder"; the answer is read from the check's address."""
+    """Starts "Periksa folder": the folder is listed, and the check waits
+    (LISTED) for the files to read. The answer is read from its address."""
     checks = _checks(request)
     target = parse_link(body.link)
     failed = target if isinstance(target, str) else None
@@ -65,7 +73,21 @@ async def start_check(
         )
     )
     if failed is None and not isinstance(target, str):
-        checks.start(check_id, target, baseline, procurement_id)
+        checks.start(check_id, target, baseline)
+    return await checks.transaction(service.read_check, procurement_id, check_id)
+
+
+@router.post(CHECKS + "/{check_id}/read", status_code=202)
+async def read_files(
+    procurement_id: uuid.UUID, check_id: uuid.UUID, body: ReadIn, request: Request
+) -> dict[str, Any]:
+    """ "Baca N berkas": only these files of the listed folder are downloaded
+    and read. On a finished check, Coba lagi reads these files again."""
+    checks = _checks(request)
+    chosen = await checks.transaction(
+        service.choose, procurement_id, check_id, body.file_ids
+    )
+    checks.start_reading(check_id, chosen, procurement_id)
     return await checks.transaction(service.read_check, procurement_id, check_id)
 
 

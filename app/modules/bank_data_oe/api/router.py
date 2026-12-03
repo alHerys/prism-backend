@@ -1,8 +1,9 @@
 """Bank Data OE over HTTP: OE Historis, Referensi Historis and Bantuan Estimasi.
 
-The upload is one JSON body holding the XLSX (base64) and the table the
-browser read from it, as for an OE Pengadaan; the body is bounded before it is
-decoded. Money travels as decimal text.
+The upload is one JSON body holding the XLSX (base64) and the table read from
+it, as for an OE Pengadaan: the table the server's spreadsheet reader answered
+(§22), or the browser's own reading where the server does not read; the body
+is bounded before it is decoded. Money travels as decimal text.
 """
 
 import base64
@@ -31,8 +32,11 @@ from app.modules.documents.api.spreadsheet_router import (
 from app.modules.documents.api.stored_router import read_bounded_body
 from app.modules.documents.contracts import DocumentError
 from app.modules.documents.infrastructure.validation import (
+    SPREADSHEET_TYPES,
     XLSX_MIME,
     StructuralContentValidator,
+    kept_extension,
+    spreadsheet_kind,
 )
 from app.modules.documents.spreadsheet_contracts import Sheet
 
@@ -86,12 +90,20 @@ class HistoricalDocumentOut(BaseModel):
     published_by: ActorOut | None
 
 
+class CheckOut(BaseModel):
+    code: str
+    reason: str
+
+
 class HistoricalItemOut(BaseModel):
     description: str
     unit: str
     material: str | None
     services: str | None
     location: str
+    # The spreadsheet reader's "Perlu dicek" labels on the row; none from the
+    # browser's reader.
+    checks: list[CheckOut]
 
 
 class HistoricalDocumentDetailOut(HistoricalDocumentOut):
@@ -145,6 +157,9 @@ def _detail(db, document_id: uuid.UUID) -> dict:
                 "material": _money(item.material),
                 "services": _money(item.services),
                 "location": item.location,
+                "checks": [
+                    {"code": code, "reason": reason} for code, reason in item.checks
+                ],
             }
             for item in items
         ],
@@ -152,8 +167,9 @@ def _detail(db, document_id: uuid.UUID) -> dict:
 
 
 class HistoricalUploadIn(BaseModel):
-    """`sheet` is the browser's `SpreadsheetSheet` of the OE table, with its
-    `heading` (kop) when read; `content` is the original XLSX, base64."""
+    """`sheet` is the `SpreadsheetSheet` of the OE table as read, with its
+    `heading` (kop) when read; `content` is the original .xlsx, .xlsm or
+    .xls, base64."""
 
     model_config = ConfigDict(extra="forbid")
     filename: Annotated[str, Field(max_length=1024)]
@@ -181,23 +197,24 @@ def _parse(body: bytes) -> tuple[HistoricalUploadIn, dict[str, Any]]:
 async def upload_historical(
     request: Request, db: SessionDep, account: CurrentAccount
 ) -> dict:
-    """Uploads an OE Historis with the table the browser read from it, as a
+    """Uploads an OE Historis with the table read from it, as a
     Draft. Contents already in Bank Data OE are refused `ALREADY_IN_BANK`."""
     settings = request.app.state.settings
-    body = await read_bounded_body(request, _upload_limit(settings.max_upload_bytes))
+    body = await read_bounded_body(
+        request, _upload_limit(settings.max_spreadsheet_bytes)
+    )
     upload, sheet = await run_in_threadpool(_parse, body)
     name = _filename(upload.filename)
-    validator = StructuralContentValidator()
-    extension, content_type = validator.describe(name, XLSX_MIME)
-    if extension != "xlsx":
-        raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
+    extension, _ = spreadsheet_kind(name)
     try:
         content = base64.b64decode(upload.content, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise DocumentError("DOCUMENT_UNREADABLE") from exc
-    if len(content) > settings.max_upload_bytes:
+    if len(content) > settings.max_spreadsheet_bytes:
         raise DocumentError("DOCUMENT_TOO_LARGE", 413)
-    await run_in_threadpool(validator.validate, content, "xlsx")
+    await run_in_threadpool(StructuralContentValidator().validate, content, extension)
+    # Kept as what it is (.xlsx, .xlsm or .xls), whatever its name says.
+    content_type = SPREADSHEET_TYPES[kept_extension(content, extension)]
     document_id = await run_in_threadpool(
         service.upload,
         db,

@@ -28,7 +28,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
 
-CHECK_STATUSES = ("RUNNING", "READY", "FAILED", "CANCELLED")
+CHECK_STATUSES = ("LISTED", "RUNNING", "READY", "FAILED", "CANCELLED")
 ITEM_ROLES = ("OE", "FORM_A5", "VENDOR_BID")
 
 
@@ -38,7 +38,8 @@ def _one_of(column: str, values: tuple[str, ...]) -> str:
 
 class DriveCheckRow(Base):
     """One "Periksa folder" of one Pengadaan, or of OE Historis for Bank Data
-    OE: no Pengadaan, and the pasted link is not kept. `read_count`/
+    OE: no Pengadaan, and the pasted link is not kept. A check of a Pengadaan
+    is LISTED until the Evaluator chooses its files, then RUNNING again. `read_count`/
     `total_count` and `heartbeat_at` move while it runs, so any server process
     can report its progress and tell a check whose process died."""
 
@@ -71,8 +72,16 @@ class DriveCheckRow(Base):
     total_count: Mapped[int] = mapped_column(Integer, default=0)
     folder_id: Mapped[str | None] = mapped_column(String(200))
     folder_name: Mapped[str | None] = mapped_column(String(1000))
-    # Every item of the folder then, `[{id, version}]`, for a later "Periksa lagi".
+    # Every item of the folder then, `[{id, version, state}]`, for a later
+    # "Periksa lagi"; `state` (READ, NOT_READ, NOT_CHOSEN) is absent on an
+    # item that cannot be read and on checks older than the choice of files.
     listing: Mapped[list[Any] | None] = mapped_column(JSONB)
+    # A Folder Pengadaan listed before the Evaluator chooses (LISTED): each
+    # item as Drive gave it, whether it can be read, what "Periksa lagi"
+    # found, and whether it starts chosen.
+    items: Mapped[list[Any] | None] = mapped_column(JSONB)
+    # While files are read: the state of each chosen file, for the pop-up.
+    reading: Mapped[list[Any] | None] = mapped_column(JSONB)
     # The FolderFile list answered (§19.1), `source_url` included.
     files: Mapped[list[Any] | None] = mapped_column(JSONB)
     created_by_account_id: Mapped[uuid.UUID] = mapped_column(
@@ -95,7 +104,9 @@ class DriveFileRow(Base):
     __table_args__ = (
         CheckConstraint("byte_size > 0", name="byte_size"),
         CheckConstraint("sha256 ~ '^[0-9a-f]{64}$'", name="sha256"),
-        CheckConstraint(_one_of("extension", ("pdf", "xlsx")), name="extension"),
+        CheckConstraint(
+            _one_of("extension", ("pdf", "xlsx", "xlsm", "xls")), name="extension"
+        ),
         Index("ix_drive_files_check_id", "check_id"),
     )
 

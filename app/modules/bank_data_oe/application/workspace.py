@@ -307,6 +307,7 @@ def finish(
             role=DocumentRole.OE,
             vendor_id=None,
             filename=written.filename,
+            extension="xlsx",
             content_type=written.content_type,
             content=written.content,
             sheet=written.sheet,

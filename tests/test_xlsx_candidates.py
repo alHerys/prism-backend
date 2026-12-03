@@ -342,11 +342,12 @@ def test_structural_caps_reused_and_mapped(field, value):
 
 
 def test_large_merge_area_is_interval_not_expanded_and_endpoints_bounded():
-    result = parse(fixture(item(), merges=["H4:IV100000"]))
+    # To the edge of Excel's grid, and not one column past it.
+    result = parse(fixture(item(), merges=["H4:XFD1048576"]))
     assert len(result.sheets[0].cells) < 30
-    assert result.sheets[0].merged_ranges[-1] == "H4:IV100000"
+    assert result.sheets[0].merged_ranges[-1] == "H4:XFD1048576"
     with pytest.raises(WorkbookParseError, match="TECHNICAL_CAPACITY_EXCEEDED"):
-        parse(fixture(item(), merges=["H4:IW100000"]))
+        parse(fixture(item(), merges=["H4:XFE1048576"]))
 
 
 def test_shared_string_fanout_counted_in_materialized_evidence():

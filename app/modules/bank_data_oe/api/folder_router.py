@@ -3,8 +3,10 @@ needs a session.
 
 A check is started with the pasted link, then read until it is no longer
 RUNNING; Batal deletes it. The link is answered, never kept. `source_url` of
-a checked file is `/api/drive/files/{id}/content`, the bytes PRISM kept, which
-the browser reads with its OE reader before Ambil berkas.
+a checked file is `/api/drive/files/{id}/content`, the bytes PRISM kept; the
+browser opens their reading (`POST /api/spreadsheet-readings` with
+`drive_file`, or its own OE reader where the server does not read) before
+Ambil berkas.
 """
 
 import json

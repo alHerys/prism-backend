@@ -11,6 +11,8 @@ from typing import Annotated, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .structured import Usage
+
 A5_FIGURES = ("hpb", "hpj", "knb", "tkdn_barang", "tkdn_jasa")
 DECIMAL = re.compile(r"[0-9]{1,24}(?:\.[0-9]{1,12})?")
 
@@ -125,11 +127,13 @@ class ProviderOutput(BaseModel):
 
 class ExtractionFailed(Exception):
     """A provider could not produce a candidate. `code` is safe to log and show;
-    it never carries document content."""
+    it never carries document content. `usage`: the tokens a reply cost when
+    one came back but could not be used."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, usage: Usage | None = None):
         super().__init__(code)
         self.code = code
+        self.usage = usage
 
 
 class FormA5Provider(Protocol):

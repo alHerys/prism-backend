@@ -17,8 +17,13 @@ from .providers.gemini import GeminiProvider
 from .providers.local import LocalReaderProvider
 from .providers.novita import NovitaProvider
 from .service import FormA5Extraction
+from .spreadsheet import SpreadsheetReader
+from .spreadsheet.stored import ReadingStore
+from .structured import StructuredClient
 
 PROVIDERS = ("local", "novita", "gemini")
+# One answer names every row of the tables.
+SPREADSHEET_REPLY_BYTES = 4 * 1024 * 1024
 
 
 def select_provider(
@@ -67,4 +72,39 @@ def build_extraction(
         provider or select_provider(settings, local_reader),
         cache_entries=settings.extraction_cache_entries,
         cache_seconds=settings.extraction_cache_seconds,
+    )
+
+
+def select_spreadsheet_client(settings: Settings) -> GeminiProvider:
+    """Gemini with the spreadsheet model. Nothing is sent unless the reader is
+    allowed to (`extraction_external_allowed`)."""
+    return GeminiProvider(
+        settings.gemini_api_key.get_secret_value(),
+        settings.spreadsheet_model,
+        thinking_level=settings.spreadsheet_thinking_level,
+        attempt_seconds=settings.spreadsheet_attempt_seconds,
+        # One request; the reader limits the whole reading.
+        deadline_seconds=settings.spreadsheet_request_seconds,
+        max_attempts=settings.gemini_max_attempts,
+        concurrency=settings.gemini_concurrency,
+        max_reply_bytes=SPREADSHEET_REPLY_BYTES,
+    )
+
+
+def build_spreadsheet_reader(
+    settings: Settings,
+    client: StructuredClient | None = None,
+    store: ReadingStore | None = None,
+) -> SpreadsheetReader:
+    """The OE and Rincian Penawaran reader the routes use, keeping its answers
+    in `store`. Off unless external providers are allowed (DEC-021, DEC-028),
+    whatever the client. The thinking level is the Gemini client's own."""
+    return SpreadsheetReader(
+        client or select_spreadsheet_client(settings),
+        external_allowed=settings.extraction_external_allowed,
+        max_bytes=settings.max_spreadsheet_bytes,
+        store=store,
+        asked_with=settings.spreadsheet_thinking_level if client is None else "",
+        part_rows=settings.spreadsheet_part_rows,
+        deadline_seconds=settings.spreadsheet_deadline_seconds,
     )

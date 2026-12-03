@@ -15,8 +15,17 @@ from sqlalchemy import select
 from app.core.config import Settings
 from app.main import create_app
 from app.modules.documents.infrastructure.tables import ConfirmedSpreadsheetRow
+from tests.linked_workbook import linked_workbook
 from tests.test_document_validation import make_xlsx, workbook_parts
+from tests.test_spreadsheet_reading import (
+    RAB,
+    RAB_XLS,
+    chart_sheet,
+    macro_sheet,
+    workbook,
+)
 from tests.test_stored_documents import HTTPS, PROCUREMENT, blank_pdf, code
+from tests.xls_builder import make_xls
 
 
 def amount(state, value, cell, **extra):
@@ -402,6 +411,36 @@ def test_saving_confirms_with_numeric_rows_and_keeps_the_candidate(
     assert latest["actor"]["name"] == "Raka Evaluator"
 
 
+# A table the server's reader checked: a label on a row and a Harga Satuan it
+# derived from Jumlah ÷ Volume.
+CHECKED = copy.deepcopy(SHEET)
+CHECKED["rows"][1]["unitPrice"]["services"] = amount(
+    "VALUE", "250000.5", "H11", derived=True
+)
+CHECKED["rows"][2]["checks"] = [
+    {"code": "VOLUME_MISSING", "reason": "Volume tidak terbaca"},
+    {"code": "UNIT_MISSING", "reason": "Satuan tidak terbaca"},
+]
+CHECKED["warnings"] = ["Total akhir tidak sama dengan jumlah Kelompok Pekerjaan."]
+
+
+def test_the_labels_and_derived_prices_of_a_checked_table_are_kept_when_confirmed(
+    first, owner
+):
+    document = upload(first, owner[0], sheet=CHECKED)
+    assert document.status_code == 201, document.text
+    document = document.json()
+    assert first.get(path(document, "/spreadsheet")).json()["candidate"] == CHECKED
+
+    # A label does not hold up the confirmation; the sheet warning is acknowledged.
+    response = confirm(first, document, 1, [FIX], acknowledged=True)
+    assert response.status_code == 200, response.text
+    reviewed = first.get(path(document, "/spreadsheet")).json()["reviewed"]
+    assert reviewed["rows"][2]["checks"] == CHECKED["rows"][2]["checks"]
+    assert reviewed["rows"][1]["unitPrice"]["services"]["derived"] is True
+    assert reviewed["warnings"] == CHECKED["warnings"]
+
+
 def test_leaving_a_confirmed_table_unchanged_changes_nothing(first, oe):
     confirmed = confirm(first, oe, 1, [FIX]).json()
     before = activities(first)[0]["id"]
@@ -532,7 +571,7 @@ def nothing_stored(client, tmp_path):
 @pytest.mark.parametrize(
     ("change", "status", "expected"),
     [
-        ({"filename": "OE.xls"}, 415, "UNSUPPORTED_DOCUMENT"),
+        ({"filename": "OE.csv"}, 415, "UNSUPPORTED_DOCUMENT"),
         ({"filename": "OE.pdf"}, 415, "UNSUPPORTED_DOCUMENT"),
         ({"filename": "../OE.xlsx"}, 422, "INVALID_DOCUMENT_FILENAME"),
         (
@@ -565,12 +604,57 @@ def test_a_file_that_is_not_a_safe_xlsx_is_refused(
     nothing_stored(first, tmp_path)
 
 
-def test_a_macro_workbook_is_refused(first, owner, tmp_path):
-    parts = workbook_parts()
-    parts["xl/vbaProject.bin"] = "fictional"
-    response = upload(first, owner[0], content=make_xlsx(parts))
-    assert code(response) == "MACRO_DOCUMENT"
-    nothing_stored(first, tmp_path)
+@pytest.mark.parametrize(
+    "filename,content,content_type",
+    [
+        (
+            "OE Bermakro.xlsm",
+            workbook(RAB, macro_sheet("Makro1"), chart_sheet("Grafik"), macros=True),
+            "application/vnd.ms-excel.sheet.macroEnabled.12",
+        ),
+        ("OE Lama.xls", make_xls(RAB_XLS), "application/vnd.ms-excel"),
+        # Kept as what it is, whatever its name says.
+        ("OE Diganti Nama.xlsx", make_xls(RAB_XLS), "application/vnd.ms-excel"),
+    ],
+)
+def test_an_xlsm_or_xls_is_kept_as_it_was_uploaded(
+    first, owner, filename, content, content_type
+):
+    response = upload(first, owner[0], content=content, filename=filename)
+
+    assert response.status_code == 201, response.text
+    document = response.json()
+    assert (document["original_filename"], document["content_type"]) == (
+        filename,
+        content_type,
+    )
+    original = first.get(path(document, "/content"))
+    assert original.content == content
+    assert original.headers["content-type"] == content_type
+
+
+FIFTY_MIB = 50 * 1024 * 1024
+
+
+def test_a_50_mib_workbook_is_kept_as_it_is_and_one_over_is_refused(
+    first, owner, tmp_path
+):
+    big = linked_workbook(xlsx(), FIFTY_MIB)
+
+    response = upload(first, owner[0], content=big)
+
+    assert response.status_code == 201, response.text
+    document = response.json()
+    assert document["byte_size"] == FIFTY_MIB
+    assert first.get(path(document, "/content")).content == big
+    over = upload(
+        first,
+        owner[0],
+        role="VENDOR_BID",
+        vendor_id=owner[1],
+        content=linked_workbook(xlsx(), FIFTY_MIB + 1),
+    )
+    assert (over.status_code, code(over)) == (413, "DOCUMENT_TOO_LARGE")
 
 
 def test_a_file_over_the_upload_limit_is_refused(
@@ -580,7 +664,9 @@ def test_a_file_over_the_upload_limit_is_refused(
         Settings(
             _env_file=None,  # pyright: ignore[reportCallIssue]
             upload_root=tmp_path / "runtime",
-            max_upload_bytes=len(xlsx()) - 1,
+            # The PDF limit does not bound a workbook.
+            max_upload_bytes=1,
+            max_spreadsheet_bytes=len(xlsx()) - 1,
         ),
         database=database,
     )
@@ -635,6 +721,11 @@ def _delete(path):
         _set(["rows", 2, "sourceRow"], 11),
         _delete(["rows", 3, "combined"]),
         _set(["rows", 1, "material", "appearance"], {"background": "red"}),
+        _set(["rows", 1, "checks"], [{"code": "VOLUME_MISSING"}]),
+        _set(["rows", 1, "checks"], [{"code": "x", "reason": "Volume tidak terbaca"}]),
+        _set(["rows", 1, "checks"], [{"code": "A", "reason": "", "extra": 1}]),
+        _set(["rows", 1, "checks"], "Volume tidak terbaca"),
+        _set(["rows", 1, "material", "derived"], "yes"),
     ],
 )
 def test_a_table_of_the_wrong_shape_is_refused(first, owner, tmp_path, change):

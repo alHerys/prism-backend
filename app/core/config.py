@@ -7,6 +7,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 # Stable Gemini Flash with PDF input (see app.modules.extraction.providers.gemini).
 GEMINI_DEFAULT_MODEL = "gemini-3.8-flash"
+# Rows of one spreadsheet sheet that one request to the AI takes.
+SPREADSHEET_PART_ROWS = 200
 
 
 class Settings(BaseSettings):
@@ -34,6 +36,22 @@ class Settings(BaseSettings):
     gemini_deadline_seconds: float = Field(default=40, gt=0)
     gemini_max_attempts: int = Field(default=3, ge=1, le=5)
     gemini_concurrency: int = Field(default=4, ge=1)
+    # OE and Rincian Penawaran read by Gemini on the server (DEC-029), only
+    # when external providers are allowed. A model of their own. A sheet with
+    # more rows than spreadsheet_part_rows is read in parts sent together.
+    # Gemini writes about 165 tokens a second and a part about 7 a row, so a
+    # part of 200 rows takes some 15 seconds: one attempt may take 60, one
+    # request with its retries and its wait for a slot 90, and the whole
+    # reading (every part and second try) 180.
+    spreadsheet_model: str = GEMINI_DEFAULT_MODEL
+    spreadsheet_thinking_level: str = "low"
+    spreadsheet_part_rows: int = Field(default=SPREADSHEET_PART_ROWS, ge=1)
+    spreadsheet_attempt_seconds: float = Field(default=60, gt=0)
+    spreadsheet_request_seconds: float = Field(default=90, gt=0)
+    spreadsheet_deadline_seconds: float = Field(default=180, gt=0)
+    # Readings are kept so that the same file is read once. One that no
+    # document, OE Historis or downloaded Drive file holds is deleted after this.
+    spreadsheet_unlinked_reading_hours: float = Field(default=24, gt=0)
     # One reading per PDF (SHA-256), kept in this process's memory.
     extraction_cache_entries: int = Field(default=256, ge=0)
     extraction_cache_seconds: float = Field(default=8 * 3600, gt=0)
@@ -58,7 +76,9 @@ class Settings(BaseSettings):
     app_name: str = "PRISM API"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     cors_origins: list[str] = ["http://localhost:5173"]
+    # A PDF; a spreadsheet (.xlsx, .xlsm, .xls) has its own, larger limit.
     max_upload_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+    max_spreadsheet_bytes: int = Field(default=50 * 1024 * 1024, gt=0)
 
     # SQLAlchemy URL, e.g. postgresql+psycopg://user:password@host:5432/prism.
     # Kept secret because it carries the database password.
@@ -87,7 +107,7 @@ class Settings(BaseSettings):
     # /api/docs and /api/openapi.json, open without a session. Development only.
     api_docs_enabled: bool = False
 
-    @field_validator("gemini_model")
+    @field_validator("gemini_model", "spreadsheet_model")
     @classmethod
     def default_model_when_blank(cls, model: str) -> str:
         return model.strip() or GEMINI_DEFAULT_MODEL

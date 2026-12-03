@@ -3,8 +3,14 @@
 import io
 import re
 import zipfile
-from dataclasses import fields, is_dataclass
-from decimal import Decimal, DecimalException, InvalidOperation, localcontext
+from dataclasses import dataclass, fields, is_dataclass
+from decimal import (
+    ROUND_HALF_UP,
+    Decimal,
+    DecimalException,
+    InvalidOperation,
+    localcontext,
+)
 from hashlib import sha256
 
 from defusedxml import ElementTree
@@ -136,6 +142,94 @@ def column_name(column):
     return result
 
 
+# --- the whole workbook, cell by cell ---------------------------------------------
+
+# Built-in number formats (ECMA-376 §18.8.30) by the kind of figure they show.
+_PERCENT_FORMATS = frozenset({9, 10})
+_DATE_FORMATS = frozenset({*range(14, 23), 45, 46, 47})
+_CURRENCY_FORMATS = frozenset({5, 6, 7, 8, 42, 44})
+_CURRENCY_MARKS = ("[$", "rp", "idr", "$", "€", "£", "¥")
+_QUOTED = re.compile(r'"[^"]*"|\\.|\[[^\]]*\]')
+# A locale tag without a currency symbol, such as [$-421] before a date.
+_LOCALE_ONLY = re.compile(r"\[\$-[^\]]*\]")
+_DATE_TOKENS = re.compile(r"[ymdhs]", re.I)
+SHOWN_DIGITS = 15
+
+
+def number_format_kind(ident: int, code: str | None) -> str:
+    """`currency`, `percent`, `date` or `plain`, from a cell's number format."""
+    if code is None:
+        if ident in _PERCENT_FORMATS:
+            return "percent"
+        if ident in _DATE_FORMATS:
+            return "date"
+        return "currency" if ident in _CURRENCY_FORMATS else "plain"
+    bare = _QUOTED.sub("", code)
+    if "%" in bare:
+        return "percent"
+    if any(mark in _LOCALE_ONLY.sub("", code).casefold() for mark in _CURRENCY_MARKS):
+        return "currency"
+    if bare.casefold() != "general" and _DATE_TOKENS.search(bare):
+        return "date"
+    return "plain"
+
+
+def shown_number(value: Decimal) -> Decimal:
+    """A cell's number as Excel shows it: at most 15 significant digits, so
+    the binary leftovers of a stored double (87.114000000000004) drop off."""
+    if value.is_zero():
+        return Decimal(0)
+    step = Decimal(1).scaleb(value.adjusted() - SHOWN_DIGITS + 1)
+    if value.as_tuple().exponent >= step.as_tuple().exponent:  # pyright: ignore[reportOperatorIssue]
+        return value
+    try:
+        with localcontext() as context:
+            context.traps[InvalidOperation] = True
+            return value.quantize(step, rounding=ROUND_HALF_UP)
+    except DecimalException:
+        return value
+
+
+@dataclass(frozen=True, slots=True)
+class WorkbookCell:
+    """One cell that holds something: a value, or at least a formula."""
+
+    coordinate: str
+    row: int
+    column: int
+    status: ValueStatus
+    # The text of a text cell or of a formula's cached text; the lexeme of a number.
+    text: str | None
+    # NUMERIC cells only, as Excel shows it (`shown_number`).
+    number: Decimal | None
+    formula: str | None
+    # `currency`, `percent`, `date` or `plain`.
+    number_format: str
+
+
+@dataclass(frozen=True, slots=True)
+class WorkbookSheet:
+    name: str
+    # The sheet is hidden in the workbook.
+    hidden: bool
+    # Row by row, left to right. Empty cells, also formatted ones, are left out.
+    cells: tuple[WorkbookCell, ...]
+    merged_ranges: tuple[str, ...]
+    # Hidden rows and hidden columns, of those that hold something.
+    hidden_rows: frozenset[int]
+    hidden_columns: frozenset[int]
+
+
+def _holds_something(evidence) -> bool:
+    if evidence.formula is not None:
+        return True
+    if evidence.status == ValueStatus.MISSING:
+        return False
+    return not (
+        evidence.status == ValueStatus.TEXT and not (evidence.text or "").strip()
+    )
+
+
 class DeterministicWorkbookParser:
     parser_version = PARSER_VERSION
 
@@ -149,8 +243,33 @@ class DeterministicWorkbookParser:
         budget.value(document_id)
         try:
             validate_content(xlsx_bytes, "xlsx", self.limits.structural)
+        except DocumentError as exc:
+            code = (
+                "TECHNICAL_CAPACITY_EXCEEDED"
+                if exc.code == "DOCUMENT_LIMIT_EXCEEDED"
+                else "DOCUMENT_UNREADABLE"
+            )
+            raise WorkbookParseError(code) from exc
+        return self._read(
+            xlsx_bytes, lambda archive: self._parse(document_id, archive, budget)
+        )
+
+    def workbook(self, xlsx_bytes) -> tuple[WorkbookSheet, ...]:
+        """Every worksheet with its cells that hold something, in workbook order.
+
+        The structural validator runs first; its DocumentError (empty, not a
+        workbook, macro, over a limit) reaches the caller unchanged. A part
+        that cannot be read after that raises WorkbookParseError. Chart sheets
+        have no cells and are left out.
+        """
+        validate_content(xlsx_bytes, "xlsx", self.limits.structural)
+        budget = Budget(self.limits)
+        return self._read(xlsx_bytes, lambda archive: self._workbook(archive, budget))
+
+    def _read(self, xlsx_bytes, read):
+        try:
             with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as archive:
-                return self._parse(document_id, archive, budget)
+                return read(archive)
         except WorkbookParseError:
             raise
         except DocumentError as exc:
@@ -164,7 +283,8 @@ class DeterministicWorkbookParser:
             raise WorkbookParseError("DOCUMENT_UNREADABLE") from exc
 
     def _xml(self, archive, part):
-        # Structural preflight has checked every part, depth, nodes and expanded bytes.
+        # Structural preflight has checked the parts this reader opens (depth, nodes,
+        # expanded bytes); a part it does not read is never checked or expanded.
         return ElementTree.fromstring(
             archive.read(part),
             forbid_dtd=True,
@@ -185,7 +305,7 @@ class DeterministicWorkbookParser:
             budget.check(budget.shared + size, self.limits.shared_text_bytes)
         return budget.value("".join(chunks), shared=shared)
 
-    def _parse(self, doc, archive, budget):
+    def _shared_strings(self, archive, budget):
         shared = []
         if "xl/sharedStrings.xml" in archive.namelist():
             for entry in self._xml(archive, "xl/sharedStrings.xml"):
@@ -193,13 +313,36 @@ class DeterministicWorkbookParser:
                     raise WorkbookParseError("DOCUMENT_UNREADABLE")
                 budget.check(len(shared) + 1, self.limits.shared_strings)
                 shared.append(self._text(entry, budget, shared=True))
+        return shared
+
+    def _targets(self, archive, kind):
         rels = self._xml(archive, "xl/_rels/workbook.xml.rels")
-        destinations = {
+        return {
             r.get("Id"): _internal_target("xl/workbook.xml", r.get("Target"))
             for r in rels
             if r.get("TargetMode") != "External"
-            and r.get("Type") == f"{DOC_REL_NS}/worksheet"
+            and r.get("Type") == f"{DOC_REL_NS}/{kind}"
         }
+
+    def _merges(self, root, budget):
+        merges, merge_names = [], []
+        for merge in root.findall(NS + "mergeCells/" + NS + "mergeCell"):
+            budget.merges += 1
+            budget.check(budget.merges, self.limits.merged_ranges)
+            ref = merge.get("ref", "")
+            endpoints = ref.split(":")
+            if len(endpoints) != 2:
+                raise WorkbookParseError("DOCUMENT_UNREADABLE")
+            start, end = (_coordinate(v, self.limits.structural) for v in endpoints)
+            if start[0] > end[0] or start[1] > end[1]:
+                raise WorkbookParseError("DOCUMENT_UNREADABLE")
+            merges.append((*start, *end))
+            merge_names.append(ref)
+        return merges, merge_names
+
+    def _parse(self, doc, archive, budget):
+        shared = self._shared_strings(archive, budget)
+        destinations = self._targets(archive, "worksheet")
         workbook = self._xml(archive, "xl/workbook.xml")
         sheets, groups, components, notices = [], [], [], []
         seen_sheets = set()
@@ -222,19 +365,7 @@ class DeterministicWorkbookParser:
                     budget.check(budget.evidence, self.limits.evidence_bytes)
                     cells[r, c] = evidence
                     rows.setdefault(r, {})[c] = evidence
-            merges, merge_names = [], []
-            for merge in root.findall(NS + "mergeCells/" + NS + "mergeCell"):
-                budget.merges += 1
-                budget.check(budget.merges, self.limits.merged_ranges)
-                ref = merge.get("ref", "")
-                endpoints = ref.split(":")
-                if len(endpoints) != 2:
-                    raise WorkbookParseError("DOCUMENT_UNREADABLE")
-                start, end = (_coordinate(v, self.limits.structural) for v in endpoints)
-                if start[0] > end[0] or start[1] > end[1]:
-                    raise WorkbookParseError("DOCUMENT_UNREADABLE")
-                merges.append((*start, *end))
-                merge_names.append(ref)
+            merges, merge_names = self._merges(root, budget)
             try:
                 layout = self._headers(
                     doc,
@@ -686,3 +817,90 @@ class DeterministicWorkbookParser:
             for key, (label, columns) in groups_by_key.items()
         )
         return end_header, span(description), code, qty_start, unit, groups
+
+    def _number_formats(self, archive, targets):
+        part = next(iter(targets.values()), None)
+        if part is None or part not in archive.namelist():
+            return ()
+        root = self._xml(archive, part)
+
+        def ident(element):
+            value = element.get("numFmtId", "0")
+            return (
+                int(value)
+                if value.isascii() and value.isdigit() and len(value) <= 6
+                else 0
+            )
+
+        custom = {
+            ident(item): item.get("formatCode", "")
+            for item in root.findall(NS + "numFmts/" + NS + "numFmt")
+        }
+        return tuple(
+            number_format_kind(ident(xf), custom.get(ident(xf)))
+            for xf in root.findall(NS + "cellXfs/" + NS + "xf")
+        )
+
+    def _workbook(self, archive, budget):
+        shared = self._shared_strings(archive, budget)
+        worksheets = self._targets(archive, "worksheet")
+        formats = self._number_formats(archive, self._targets(archive, "styles"))
+        columns = self.limits.structural.columns
+        sheets = []
+        for sheet in self._xml(archive, "xl/workbook.xml").find(NS + "sheets"):
+            name = budget.value(sheet.get("name", ""))
+            part = worksheets.get(sheet.get(f"{{{DOC_REL_NS}}}id"))
+            if part is None:  # a chart sheet: nothing to read
+                continue
+            root = self._xml(archive, part)
+            hidden_columns = set()
+            for col in root.findall(NS + "cols/" + NS + "col"):
+                if col.get("hidden") in ("1", "true"):
+                    low, high = int(col.get("min", "0")), int(col.get("max", "0"))
+                    hidden_columns.update(range(max(low, 1), min(high, columns) + 1))
+            cells, seen, hidden_rows = [], set(), set()
+            for row in root.findall(NS + "sheetData/" + NS + "row"):
+                number = int(row.get("r", ""))
+                found = False
+                for cell in row.findall(NS + "c"):
+                    r, c = _coordinate(cell.get("r", ""), self.limits.structural)
+                    if r != number or (r, c) in seen:
+                        raise WorkbookParseError("DOCUMENT_UNREADABLE")
+                    seen.add((r, c))
+                    evidence = self._cell("", "", name, cell, shared, budget)
+                    if not _holds_something(evidence):
+                        continue
+                    budget.evidence += budget.size(evidence)
+                    budget.check(budget.evidence, self.limits.evidence_bytes)
+                    style = cell.get("s", "0")
+                    index = int(style) if style.isascii() and style.isdigit() else 0
+                    cells.append(
+                        WorkbookCell(
+                            evidence.coordinate,
+                            r,
+                            c,
+                            evidence.status,
+                            evidence.text,
+                            shown_number(evidence.numeric_value)
+                            if evidence.numeric_value is not None
+                            else None,
+                            evidence.formula,
+                            formats[index] if index < len(formats) else "plain",
+                        )
+                    )
+                    found = True
+                if found and row.get("hidden") in ("1", "true"):
+                    hidden_rows.add(number)
+            _, merged = self._merges(root, budget)
+            sheets.append(
+                WorkbookSheet(
+                    name,
+                    sheet.get("state") in ("hidden", "veryHidden"),
+                    tuple(cells),
+                    tuple(merged),
+                    frozenset(hidden_rows),
+                    # Only those that hold something.
+                    frozenset(hidden_columns & {cell.column for cell in cells}),
+                )
+            )
+        return tuple(sheets)

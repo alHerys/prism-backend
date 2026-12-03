@@ -352,8 +352,10 @@ def test_a_file_over_the_limit_is_refused(database, tmp_path, session_for, provi
     assert provider.calls == 0
 
 
-def test_the_ten_mib_limit_is_the_default():
-    assert Settings(_env_file=None).max_upload_bytes == 10 * 1024 * 1024  # pyright: ignore[reportCallIssue]
+def test_a_pdf_may_be_10_mib_and_a_spreadsheet_50_mib_by_default():
+    settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
+    assert settings.max_upload_bytes == 10 * 1024 * 1024
+    assert settings.max_spreadsheet_bytes == 50 * 1024 * 1024
 
 
 def test_owner_is_checked_against_procurement_and_vendor_tables(first, owner):

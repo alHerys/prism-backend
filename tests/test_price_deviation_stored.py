@@ -137,6 +137,42 @@ def test_a_repeated_numbering_is_told_apart_by_its_heading():
     assert not outcome.unevaluated
 
 
+def test_an_item_and_the_priced_rows_under_it_are_each_compared():
+    def table(pipe, valve):
+        pipe_size = {"unit": "m'", "volume": "180"}
+        valve_size = {"unit": "bh", "volume": "4"}
+        return [
+            bab("r1", "2", "PERPIPAAN"),
+            line("r2", "2.1", "Pipa", parent="r1", material="100", **pipe_size),
+            # Rows "-" (no number): the same Uraian under two items.
+            line("r3", "", "Pemasangan", parent="r2", services=pipe, **pipe_size),
+            line("r4", "2.2", "Valve", parent="r1", material="900", **valve_size),
+            line("r5", "", "Pemasangan", parent="r4", services=valve, **valve_size),
+        ]
+
+    outcome = run(table("10", "50"), table("10", "60"))
+
+    classes = [
+        (r.get("number"), r["description"], r["category"], r["classification"])
+        for r in outcome.rows
+        if "classification" in r
+    ]
+    assert classes == [
+        ("2.1", "Pipa", "MATERIAL", "TIDAK_TIMPANG"),
+        (None, "Pemasangan", "SERVICE", "TIDAK_TIMPANG"),
+        ("2.2", "Valve", "MATERIAL", "TIDAK_TIMPANG"),
+        # 60 / 50 = 120%.
+        (None, "Pemasangan", "SERVICE", "TIMPANG"),
+    ]
+    assert not outcome.unevaluated
+    # Each counted once: Material 180 x 100 + 4 x 900 = 21.600; Jasa
+    # 180 x 10 + 4 x 50 = 2.000 against 180 x 10 + 4 x 60 = 2.040.
+    assert outcome.summary["sections"]["2"] == {
+        "oe": {"MATERIAL": "21600", "SERVICE": "2000"},
+        "offer": {"MATERIAL": "21600", "SERVICE": "2040"},
+    }
+
+
 def test_lines_that_do_not_line_up_are_listed_not_guessed():
     oe = [
         line("r1", "1", "Galian", material="10"),

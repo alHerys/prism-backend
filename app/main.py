@@ -29,6 +29,7 @@ from app.modules.activity.api.router import router as activity_router
 from app.modules.bank_data_oe.api.folder_router import router as bank_folder_router
 from app.modules.bank_data_oe.api.router import install_error_handler as bank_errors
 from app.modules.bank_data_oe.api.router import router as bank_router
+from app.modules.documents.api.reading_router import router as reading_router
 from app.modules.documents.api.router import router as documents_router
 from app.modules.documents.api.spreadsheet_router import router as spreadsheet_router
 from app.modules.documents.api.stored_router import router as stored_documents_router
@@ -45,7 +46,13 @@ from app.modules.drive.application.service import DriveError
 from app.modules.drive.contracts import DriveClient
 from app.modules.drive.infrastructure.google_client import build_drive_client
 from app.modules.extraction.contracts import FormA5Provider, VendorNameFinder
-from app.modules.extraction.selection import build_extraction, select_vendor_finder
+from app.modules.extraction.infrastructure.readings import StoredReadings
+from app.modules.extraction.selection import (
+    build_extraction,
+    build_spreadsheet_reader,
+    select_vendor_finder,
+)
+from app.modules.extraction.structured import StructuredClient
 from app.modules.hea.api.errors import install_error_handlers
 from app.modules.hea.api.router import router as hea_router
 from app.modules.hea.api.stored_router import router as stored_hea_router
@@ -105,6 +112,7 @@ def create_app(
     account_service: AccountService | None = None,
     drive_client: DriveClient | None | object = FROM_SETTINGS,
     vendor_name_finder: VendorNameFinder | None | object = FROM_SETTINGS,
+    spreadsheet_client: StructuredClient | None = None,
 ) -> FastAPI:
     settings = settings if settings is not None else Settings()
     configure_logging(settings)
@@ -112,7 +120,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application):
         try:
-            yield
+            async with application.state.spreadsheet_readings.sweeping():
+                yield
         finally:
             await application.state.drive_checks.stop()
             application.state.document_service.close()
@@ -159,6 +168,14 @@ def create_app(
     application.state.form_a5_extraction = build_extraction(
         settings, local_reader, form_a5_provider
     )
+    # OE and Rincian Penawaran read on the server; Gemini unless one is given.
+    application.state.spreadsheet_readings = StoredReadings(
+        application.state.database,
+        unlinked_hours=settings.spreadsheet_unlinked_reading_hours,
+    )
+    application.state.spreadsheet_reader = build_spreadsheet_reader(
+        settings, spreadsheet_client, application.state.spreadsheet_readings
+    )
 
     # Folder Pengadaan: read with the service account in the settings; without
     # a key every check fails at once and Drive is never called.
@@ -172,7 +189,9 @@ def create_app(
         vendor_finder=select_vendor_finder(settings)
         if vendor_name_finder is FROM_SETTINGS
         else vendor_name_finder,  # pyright: ignore[reportArgumentType]
-        max_bytes=settings.max_upload_bytes,
+        spreadsheet_reader=application.state.spreadsheet_reader,
+        pdf_bytes=settings.max_upload_bytes,
+        spreadsheet_bytes=settings.max_spreadsheet_bytes,
         check_seconds=settings.drive_check_seconds,
     )
 
@@ -303,6 +322,7 @@ def create_app(
     application.include_router(activity_router, prefix=API_PREFIX)
     application.include_router(stored_documents_router, prefix=API_PREFIX)
     application.include_router(spreadsheet_router, prefix=API_PREFIX)
+    application.include_router(reading_router, prefix=API_PREFIX)
     application.include_router(stored_hea_router, prefix=API_PREFIX)
     application.include_router(drive_router, prefix=API_PREFIX)
     application.include_router(stored_price_router, prefix=API_PREFIX)
