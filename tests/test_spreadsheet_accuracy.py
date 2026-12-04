@@ -83,7 +83,7 @@ def test_every_synthetic_workbook_read_with_its_own_key_comes_out_right(tmp_path
 
     report, _ = run(tmp_path, ai)
 
-    assert len(report.files) == 25
+    assert len(report.files) == 27
     wrong = {f.name: f.problems for f in report.files if f.verdict != "BENAR"}
     assert wrong == {}
     assert report.swapped_files == 0
@@ -135,6 +135,42 @@ def test_a_misread_row_is_named_with_what_it_should_be(tmp_path):
     assert "RAB baris 13 ITEM di bawah 12, seharusnya DETAIL di bawah 12" in (
         result.problems
     )
+
+
+def test_a_number_read_otherwise_than_written_is_a_wrong_row(tmp_path):
+    name = synthetic.MOVING_VENDOR
+    answer = answer_of(CASES[name])
+    table = answer["tables"][0]
+    # Column A, the number of Bab and their first level, left unread.
+    table["columns"] = [c for c in table["columns"] if c["role"] != "NUMBER"]
+
+    report, _ = run(tmp_path, FakeAI(lambda request: answer), [name])
+
+    (result,) = report.files
+    assert result.verdict == "SALAH"
+    assert "BOQ baris 11 bernomor '', seharusnya '1.1'" in result.problems
+
+
+def test_an_item_of_a_pair_that_does_not_pair_makes_both_files_wrong(tmp_path):
+    oe, vendor = synthetic.MOVING_OE, synthetic.MOVING_VENDOR
+    lost = answer_of(CASES[vendor])
+    table = lost["tables"][0]
+    table["columns"] = [c for c in table["columns"] if c["role"] != "NUMBER"]
+
+    def answer(request):
+        if json.loads(request.content)["file"] == vendor:
+            return lost
+        return answer_to(CASES[oe], request)
+
+    report, _ = run(tmp_path, FakeAI(answer), [oe, vendor])
+
+    verdicts = {f.name: f.verdict for f in report.files}
+    assert verdicts == {oe: "SALAH", vendor: "SALAH"}
+    (problem,) = [p for p in report.files[0].problems if "tidak terpasang" in p]
+    # The three Items of Bab I, in each file.
+    assert problem.startswith(f"6 Item tidak terpasang dengan {vendor}: ")
+    # No label says so: a wrong file that passes unlabelled.
+    assert sum(1 for f in report.files if f.missed_label) == 2
 
 
 def test_a_kept_reply_is_used_again_without_asking_the_ai(tmp_path):
@@ -645,10 +681,11 @@ def test_the_tool_checks_itself_at_no_cost(command, capsys):
 
     out = capsys.readouterr().out
     assert "Alat bekerja: semua kunci jawaban terbaca benar." in out
-    # Measured on the key's answers: a short line per row.
+    # Measured on the key's answers: a short line per row. An OE answered as
+    # a real one was, its shallow text pointed to (oe-15), writes a longer one.
     (per_row,) = [line for line in out.splitlines() if "keluar per baris" in line]
     assert per_row.startswith("- Token keluar per baris (perkiraan): ")
-    assert float(per_row.split(": ")[1].split(" ")[0].replace(",", ".")) < 10
+    assert float(per_row.split(": ")[1].split(" ")[0].replace(",", ".")) < 11
     assert ai.requests == []
 
 
@@ -682,7 +719,7 @@ def test_kept_replies_alone_are_read_again_without_gemini(
     assert "Hanya jawaban tersimpan yang dibaca: tidak ada yang dikirim." in out
     assert "- oe-01-dasar.xlsx: BENAR;" in out
     assert "- oe-02-rekap.xlsx: TIDAK DIJALANKAN (belum tersimpan)" in out
-    assert "Benar 1 dari 25 berkas; salah 0; gagal baca 0; tidak dijalankan 24" in out
+    assert "Benar 1 dari 27 berkas; salah 0; gagal baca 0; tidak dijalankan 26" in out
     assert "dibayar sekarang Rp0" in out
     assert ai.requests == []
 

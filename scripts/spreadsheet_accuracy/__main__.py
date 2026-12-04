@@ -2,7 +2,7 @@
 
     .venv/bin/python -m scripts.spreadsheet_accuracy uji-alat    # Rp0, no AI
     .venv/bin/python -m scripts.spreadsheet_accuracy percobaan   # 3 files
-    .venv/bin/python -m scripts.spreadsheet_accuracy lengkap     # 25 files
+    .venv/bin/python -m scripts.spreadsheet_accuracy lengkap     # 27 files
     .venv/bin/python -m scripts.spreadsheet_accuracy lengkap --berkas NAME…
     .venv/bin/python -m scripts.spreadsheet_accuracy asli PATH…  # real files
     .venv/bin/python -m scripts.spreadsheet_accuracy lengkap --tersimpan  # Rp0

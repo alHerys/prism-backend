@@ -1,13 +1,17 @@
 """Compares one reading with the answer key of its workbook.
 
 Four parts, each counted: the document kind, the detail sheets, the structure
-(kind and parent of every row) and the figures (every amount, volume, unit
-price and satuan the key names, plus any figure the reading gives where the
-key has none). Material and Jasa read for each other are counted apart.
+(kind, parent and written number of every row) and the figures (every amount,
+volume, unit price and satuan the key names, plus any figure the reading gives
+where the key has none). Material and Jasa read for each other are counted apart.
 
 A row the key calls a note (catatan, terbilang, tanda tangan) may be left out
 of a reading, and a reading may list a note the key leaves out: neither
 carries a figure. Anything else that differs is wrong.
+
+The two files of an OE and Rincian Penawaran pair (`Case.pair`) are also read
+together: every priced Item must pair as Harga Timpang pairs it
+(`unpaired_items`); one that does not makes both files wrong.
 
 "Perlu dicek" labels are compared once the reader gives them: a row label in
 the row's `LABEL_FIELD`, or a sheet warning.
@@ -17,6 +21,8 @@ import importlib.util
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
+
+from app.modules.price_deviation.domain.stored_calculation import Line, pair_lines
 
 from .book import Case, Expected
 
@@ -65,6 +71,8 @@ class Comparison:
     swapped_rows: int = 0
     problems: list[str] = field(default_factory=list)
     labels: Labels | None = None
+    # Priced Items that do not pair with the other file of its pair.
+    unpaired: int = 0
 
     @property
     def right(self) -> bool:
@@ -73,6 +81,7 @@ class Comparison:
             and self.sheets_right
             and self.rows_right == self.rows
             and self.figures_right == self.figures
+            and self.unpaired == 0
         )
 
 
@@ -234,8 +243,14 @@ def compare(
                 continue
             out.rows += 1
             parent = _parent(row) if row is not None else None
-            if kind == expected.kind and parent == expected.parent:
+            number = row.get("number", "") if row is not None else None
+            numbered = expected.number is None or number == expected.number
+            if kind == expected.kind and parent == expected.parent and numbered:
                 out.rows_right += 1
+            elif kind == expected.kind and parent == expected.parent:
+                out.problems.append(
+                    f"{place} bernomor {number!r}, seharusnya {expected.number!r}"
+                )
             elif row is None:
                 out.problems.append(
                     f"{place} tidak terbaca, seharusnya {expected.kind}"
@@ -260,3 +275,36 @@ def compare(
     if with_labels:
         out.labels = _labels(case, sheets)
     return out
+
+
+def _lines(sheet_id: str | None, sheets: tuple[dict[str, Any], ...]) -> list[Line]:
+    """The rows of the table a reading uses first, as Harga Timpang takes the
+    confirmed rows."""
+    rows = next((sheet["rows"] for sheet in sheets if sheet["id"] == sheet_id), [])
+    prices = [row.get("unitPrice") or {} for row in rows]
+    return [
+        Line(
+            row_id=row["id"],
+            source_row=row["sourceRow"],
+            parent_row_id=row.get("parentId"),
+            level=row["level"],
+            number=row["number"],
+            kind=row["kind"],
+            description=row["description"],
+            unit=(row.get("unit") or {}).get("value"),
+            volume=_value(row.get("volume")),
+            material=_value(price.get("material")),
+            services=_value(price.get("services")),
+        )
+        for row, price in zip(rows, prices, strict=True)
+    ]
+
+
+def unpaired_items(oe, vendor) -> list[str]:
+    """The priced Items of an OE reading and a Rincian Penawaran reading (each
+    with `sheet_id` and `sheets`) that Harga Timpang cannot pair, as
+    "<number> <description>"."""
+    _, unpaired = pair_lines(
+        _lines(oe.sheet_id, oe.sheets), _lines(vendor.sheet_id, vendor.sheets)
+    )
+    return [f"{line.number} {line.description}".strip() for line in unpaired]

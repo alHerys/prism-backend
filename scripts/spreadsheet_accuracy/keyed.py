@@ -45,10 +45,15 @@ def lines_of(table: Table, rows: Container[int] | None = None) -> str:
 
 def _table(table: Table, rows: Container[int] | None) -> dict[str, Any]:
     columns = table.columns
-    roles = []
-    if columns.number is not None:
-        roles.append({"column": columns.number, "role": "NUMBER"})
-    roles += [{"column": c, "role": "DESCRIPTION"} for c in columns.description]
+    numbers = columns.answered_numbers or (
+        (columns.number,) if columns.number is not None else ()
+    )
+    roles = [{"column": c, "role": "NUMBER"} for c in numbers]
+    roles += [
+        {"column": c, "role": "DESCRIPTION"}
+        for c in columns.description
+        if c not in numbers
+    ]
     roles += [
         {"column": getattr(columns, field), "role": role}
         for field, role in _ROLES

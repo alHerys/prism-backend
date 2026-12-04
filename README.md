@@ -407,12 +407,16 @@ hour.
 
 #### Accuracy run
 
-`scripts/spreadsheet_accuracy` measures how well this reader reads: 25 synthetic
+`scripts/spreadsheet_accuracy` measures how well this reader reads: 27 synthetic
 workbooks with answer keys (invented content in the shape of OE and Rincian
 Penawaran files, neutral company names; most under 100 rows, three long ones) and a
 tool that reads each through the real reader and compares document kind, detail
-sheets, the kind and parent of every row, and every figure. Material and Jasa read
-for each other are counted apart. Per file and in total it reports tokens (input,
+sheets, the kind, parent and written number of every row, and every figure.
+Material and Jasa read for each other are counted apart. One OE and Rincian
+Penawaran pair numbers deeper rows in the description column of shallow ones, as
+Pertamina's files do, and is answered in the two ways the AI answered those: each of
+its priced Items must pair with the other file as Harga Timpang pairs it, or both
+files are wrong. Per file and in total it reports tokens (input,
 output, thinking), cost in Rupiah and seconds. Real workbooks can be read too (`asli
 PATH…`); their report and its JSON name each by the first 12 hex digits of its
 SHA-256 (`shasum -a 256`) and hold no file name, sheet name, text or figure. It is
@@ -426,7 +430,7 @@ bash scripts/uji_akurasi_spreadsheet.sh
 ```
 
 or by hand from this folder: `uji-alat` (no AI, Rp0), `percobaan` (3 files),
-`lengkap` (25; `--berkas NAME…` for some of them), `asli PATH…`, and `tulis` to
+`lengkap` (27; `--berkas NAME…` for some of them), `asli PATH…`, and `tulis` to
 write the synthetic files out. `uji-alat` also counts the output tokens per row of
 the key's answers as Gemini would bill them.
 

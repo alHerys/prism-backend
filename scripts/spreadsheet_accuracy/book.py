@@ -42,6 +42,8 @@ class Expected:
     # Role → cell, where the row's figure or text is not in its role's column
     # (a TOTAL printed under another column): what a reading must point to.
     pointed: tuple[tuple[str, str], ...] = ()
+    # The number written for the row; None where it has none (or "-").
+    number: str | None = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +83,9 @@ class Case:
     labels: tuple[Label, ...] = ()
     # Material and Jasa are easy to take for each other here.
     swap_risk: bool = False
+    # The other file of an OE and Rincian Penawaran pair of one Pengadaan:
+    # every priced Item of the one must pair with the other (Harga Timpang).
+    pair: str | None = None
 
     @property
     def rows(self) -> int:
@@ -91,12 +96,18 @@ class Case:
 class Columns:
     """Where a detail table keeps each role. `description` holds one column
     per depth; a row writes its text in the column of its depth, the last one
-    for anything deeper."""
+    for anything deeper. `numbers`, when given, does the same for the number,
+    which then moves right with depth (into the description column of shallow
+    rows, as in Pertamina's OE and Rincian Penawaran). `answered_numbers` are
+    the columns the key answers as NUMBER when not `number` alone; a text in
+    one of them is pointed to as DESCRIPTION."""
 
     description: tuple[str, ...]
     volume: str
     unit: str
     number: str | None = None
+    numbers: tuple[str, ...] = ()
+    answered_numbers: tuple[str, ...] = ()
     price_material: str | None = None
     price_services: str | None = None
     price_combined: str | None = None
@@ -155,6 +166,9 @@ class Detail:
         self._parents: dict[int, int | None] = {}
         # Description columns the table writes in.
         self._written: set[str] = set()
+        # The number and the text column of the row being written.
+        self._number_text: str | None = None
+        self._text_column: str | None = None
 
     # --- writing cells -----------------------------------------------------
 
@@ -169,11 +183,19 @@ class Detail:
             ]
         if column in self.columns.description:
             self._written.add(column)
+        self._text_column = column
         self.sheet.text(self._at(column), text)
 
-    def _number(self, text: str | None) -> None:
-        if text is not None and self.columns.number is not None:
-            self.sheet.text(self._at(self.columns.number), text)
+    def _number(self, text: str | None, depth: int = 0) -> None:
+        columns = self.columns
+        column = (
+            columns.numbers[min(depth, len(columns.numbers) - 1)]
+            if columns.numbers
+            else columns.number
+        )
+        if text is not None and column is not None:
+            self.sheet.text(self._at(column), text)
+            self._number_text = None if text == "-" else text
 
     def _figure(
         self,
@@ -198,7 +220,15 @@ class Detail:
 
     def _record(self, kind: str, parent: int | None, **extra) -> int:
         row = self.row
-        self.rows.append(Expected(row, kind, parent, **extra))
+        if self._text_column in self.columns.answered_numbers and not any(
+            role == "DESCRIPTION" for role, _ in extra.get("pointed", ())
+        ):
+            extra["pointed"] = (
+                ("DESCRIPTION", f"{self._text_column}{row}"),
+                *extra.get("pointed", ()),
+            )
+        number, self._number_text, self._text_column = self._number_text, None, None
+        self.rows.append(Expected(row, kind, parent, number=number, **extra))
         self._parents[row] = parent
         self.row += 1
         return row
@@ -218,7 +248,7 @@ class Detail:
     def group(self, text: str, number: str | None = None, depth: int = 0) -> int:
         """A Kelompok Pekerjaan heading at `depth` (0 = Bab)."""
         parent = self._groups[depth - 1] if depth else None
-        self._number(number)
+        self._number(number, depth)
         self._describe(text, depth)
         row = self._record("GROUP", parent)
         self._groups = self._groups[:depth] + [row]
@@ -265,7 +295,7 @@ class Detail:
         parent = under
         if parent is None:
             parent = self._groups[-1] if self._groups else None
-        self._number(number)
+        self._number(number, self._depth(parent))
         self._describe(text, self._depth(parent))
         if volume is not None:
             if stored_volume is not None and self.typed is None:
@@ -342,7 +372,7 @@ class Detail:
         parent = self._last_item
         if parent is None:
             parent = self._groups[-1] if self._groups else None
-        self._number(number)
+        self._number(number, self._depth(parent))
         self._describe(text, self._depth(parent))
         return self._record("DETAIL", parent)
 
@@ -479,6 +509,7 @@ class Detail:
 
     def table(self) -> Table:
         """The key of the table; its description columns are those it wrote in."""
-        used = tuple(c for c in self.columns.description if c in self._written)
+        written = (c for c in self.columns.description if c in self._written)
+        used = tuple(dict.fromkeys(written))
         columns = replace(self.columns, description=used)
         return Table(self.sheet.name, self.header_rows, columns, tuple(self.rows))

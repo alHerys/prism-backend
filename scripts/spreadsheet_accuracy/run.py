@@ -38,7 +38,13 @@ from app.modules.extraction.structured import (
 )
 
 from .book import Case
-from .compare import LABEL_FIELD, Comparison, compare, labels_available
+from .compare import (
+    LABEL_FIELD,
+    Comparison,
+    compare,
+    labels_available,
+    unpaired_items,
+)
 from .cost import (
     Ledger,
     Price,
@@ -445,6 +451,7 @@ async def _run(
         deadline_seconds=options.deadline_seconds,
     )
     results = []
+    readings = {}
     for entry in entries:
         if entry.name in not_kept:
             results.append(FileResult(entry.name, NOT_RUN, code=NOT_KEPT))
@@ -469,6 +476,9 @@ async def _run(
             results.append(FileResult(entry.name, NOT_RUN, code="BUDGET"))
             continue
         results.append(_result(entry, reading, failure, metered, wall))
+        if reading is not None:
+            readings[entry.name] = reading
+    _check_pairs(entries, readings, results)
     report = Report(
         mode=mode,
         model=options.model,
@@ -550,6 +560,33 @@ def _result(
                 len(sheet.get("warnings", [])) for sheet in reading.sheets
             )
     return result
+
+
+def _check_pairs(
+    entries: list[Entry], readings: dict[str, Any], results: list[FileResult]
+) -> None:
+    """Both files of a pair read: an Item of either that Harga Timpang cannot
+    pair makes both wrong."""
+    by_name = {result.name: result for result in results}
+    for entry in entries:
+        case = entry.case
+        if case is None or case.pair is None or case.document_kind != "OE":
+            continue
+        if entry.name not in readings or case.pair not in readings:
+            continue
+        missing = unpaired_items(readings[entry.name], readings[case.pair])
+        if not missing:
+            continue
+        for name, other in ((entry.name, case.pair), (case.pair, entry.name)):
+            result = by_name[name]
+            if result.comparison is None:
+                continue
+            result.comparison.unpaired = len(missing)
+            result.comparison.problems.append(
+                f"{len(missing)} Item tidak terpasang dengan {other}: "
+                + "; ".join(missing[:3])
+            )
+            result.verdict = WRONG
 
 
 def _keep(folder: Path, report: Report) -> None:

@@ -1,4 +1,4 @@
-"""The synthetic accuracy set: 25 invented OE and Rincian Penawaran workbooks
+"""The synthetic accuracy set: 27 invented OE and Rincian Penawaran workbooks
 with their answer keys.
 
 They look like the procurement workbooks PRISM reads (kop, two-row headings,
@@ -386,6 +386,7 @@ def case(
     summary_sheets: tuple[str, ...] = (),
     labels: tuple[Label, ...] = (),
     swap_risk: bool = False,
+    pair: str | None = None,
 ) -> Case:
     return Case(
         name=name,
@@ -397,6 +398,7 @@ def case(
         summary_sheets=summary_sheets,
         labels=tuple(label for detail in details for label in detail.labels) + labels,
         swap_risk=swap_risk,
+        pair=pair,
     )
 
 
@@ -1676,6 +1678,96 @@ def lain_jadwal() -> Case:
     )
 
 
+# --- a pair whose number moves into the description column -----------------------
+
+# As in Pertamina's OE and Rincian Penawaran: Bab and their first level are
+# numbered in A with the text in B; deeper rows are numbered in B with the text
+# in C. Column B is the description of the one and the number of the other.
+MOVING = Columns(
+    number="A",
+    numbers=("A", "A", "B"),
+    description=("B", "B", "C"),
+    volume="E",
+    unit="F",
+    price_material="G",
+    price_services="H",
+    amount_material="I",
+    amount_services="J",
+)
+MOVING_OE = "oe-15-nomor-bergeser.xlsx"
+MOVING_VENDOR = "rp-11-nomor-bergeser.xlsx"
+
+
+def _moving(detail: Detail, price: Callable[[int | str | None], int | None]) -> int:
+    """The work of both files of the pair, priced by `price`; the TOTAL row."""
+
+    def priced(line: Line) -> Line:
+        text, volume, unit, material, services = line
+        return text, volume, unit, price(material), price(services)
+
+    bab = detail.group("PEKERJAAN PERSIAPAN", "I")
+    for i, line in enumerate(PERSIAPAN[1][:3]):
+        detail.item(*priced(line), number=f"1.{i + 1}")
+    detail.detail("Termasuk pengangkutan ke lokasi", number="-")
+    sub1 = detail.subtotal("SUBTOTAL", bab)
+    bab = detail.group("PEKERJAAN SIPIL", "II")
+    detail.group("Pekerjaan Rumah Pompa", "2.1", depth=1)
+    detail.group("Pekerjaan Pondasi", "2.1.1", depth=2)
+    for i, line in enumerate(SIPIL[1][:4]):
+        detail.item(*priced(line), number=f"2.1.1.{i + 1}")
+    detail.group("Pekerjaan Dinding", "2.1.2", depth=2)
+    for i, line in enumerate(SIPIL[1][5:7]):
+        detail.item(*priced(line), number=f"2.1.2.{i + 1}")
+    sub2 = detail.subtotal("SUBTOTAL", bab)
+    return detail.total("TOTAL", [sub1, sub2])
+
+
+def oe_nomor_bergeser() -> Case:
+    sheet = xlsx.Sheet("Rincian OE")
+    kop_oe(sheet, "Perbaikan Rumah Pompa Transfer")
+    standard_heading(sheet, 8)
+    # Answered as the AI answered a real OE: A and B numbering, the text of
+    # Bab and their first level pointed to in B.
+    columns = replace(MOVING, answered_numbers=("A", "B"))
+    detail = Detail(sheet, columns, 10, header_rows=(8, 9))
+    total = _moving(detail, lambda value: None if value is None else int(value))
+    detail.skip()
+    sign_oe(detail, total_of(detail, total), "D")
+    return case(
+        MOVING_OE,
+        "Nomor baris dalam di kolom uraian baris atas; dijawab B sebagai nomor",
+        [sheet],
+        [detail],
+        kind="OE",
+        role="OE",
+        pair=MOVING_VENDOR,
+    )
+
+
+def rp_nomor_bergeser() -> Case:
+    vendor = VENDORS[1]
+    sheet = xlsx.Sheet("BOQ")
+    kop_vendor(sheet, vendor, "Perbaikan Rumah Pompa Transfer")
+    standard_heading(sheet, 8)
+    # Answered as the AI answered the real Rincian Penawaran: B as description.
+    detail = Detail(sheet, MOVING, 10, header_rows=(8, 9))
+    total = _moving(
+        detail,
+        lambda value: None if value is None else int(Decimal(value) * Decimal("1.08")),
+    )
+    detail.skip()
+    sign_vendor(detail, vendor, total_of(detail, total))
+    return case(
+        MOVING_VENDOR,
+        "Pasangan oe-15: nomor bergeser ke kolom uraian; dijawab B sebagai uraian",
+        [sheet],
+        [detail],
+        kind="VENDOR_BID",
+        role="VENDOR_BID",
+        pair=MOVING_OE,
+    )
+
+
 BUILDERS = (
     oe_dasar,
     oe_rekap,
@@ -1691,6 +1783,7 @@ BUILDERS = (
     oe_panjang_pendek,
     oe_panjang_sekali,
     oe_baris_di_bawah_item,
+    oe_nomor_bergeser,
     rp_dasar,
     rp_urutan_lain,
     rp_angka_teks,
@@ -1701,6 +1794,7 @@ BUILDERS = (
     rp_salah_hitung_total,
     rp_tempat_salah,
     rp_panjang,
+    rp_nomor_bergeser,
     lain_jadwal,
 )
 
