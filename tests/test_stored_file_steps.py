@@ -148,21 +148,14 @@ def hours_since_touched(database, upload_id: str) -> float:
 # --- reading ---------------------------------------------------------------------
 
 
-def test_a_stored_upload_is_read_as_the_same_file_sent_whole(first, ai):
+def test_a_stored_upload_named_again_is_read_from_the_kept_answer(first, ai):
     named = stored(first)
 
     by_name = read(first, named)
-    sent = first.post(
-        "/api/spreadsheet-readings",
-        json={
-            "filename": "OE Fiktif.xlsx",
-            "content": base64.b64encode(BOOK).decode(),
-            "role": "OE",
-        },
-    )
+    again = read(first, named)
 
     assert by_name.status_code == 200, by_name.text
-    assert by_name.json() == sent.json()
+    assert by_name.json() == again.json()
     assert by_name.json()["sheet_id"] == "RAB"
     # The second reading used the answer kept by the first.
     assert len(ai.requests) == 1
@@ -196,12 +189,19 @@ def test_a_reading_names_the_file_one_way_only(first):
         "/api/spreadsheet-readings",
         json={
             "filename": "OE Fiktif.xlsx",
-            "content": base64.b64encode(BOOK).decode(),
+            "drive_file": {"id": str(uuid.uuid4()), "sha256": named["sha256"]},
             "stored_file": named,
         },
     )
+    neither = first.post(
+        "/api/spreadsheet-readings", json={"filename": "OE Fiktif.xlsx"}
+    )
 
-    assert (both.status_code, code(both)) == (422, "INVALID_READING_REQUEST")
+    for response in (both, neither):
+        assert (response.status_code, code(response)) == (
+            422,
+            "INVALID_READING_REQUEST",
+        )
 
 
 # --- who may name it, and when ---------------------------------------------------
@@ -394,20 +394,20 @@ def test_a_save_names_its_table_one_way_only(first, owner, extra):
 
 def test_a_sheet_id_needs_a_stored_upload_and_a_file_one_way_only(first, owner):
     named = stored(first)
-    content = base64.b64encode(BOOK).decode()
+    drive_file = {"id": str(uuid.uuid4()), "sha256": named["sha256"]}
 
-    with_content = first.post(
+    with_drive_file = first.post(
         f"/api/procurements/{owner[0]}/spreadsheets",
         json={
             "role": "OE",
             "filename": "OE.xlsx",
-            "content": content,
+            "drive_file": drive_file,
             "sheet_id": "RAB",
         },
     )
-    both_files = save(first, owner[0], named, content=content, sheet_id="RAB")
+    both_files = save(first, owner[0], named, drive_file=drive_file, sheet_id="RAB")
 
-    for response in (with_content, both_files):
+    for response in (with_drive_file, both_files):
         assert (response.status_code, code(response)) == (422, "INVALID_SHEET")
 
 
@@ -488,11 +488,7 @@ def test_an_oe_historis_names_its_file_and_table_one_way_only(first, second):
 
     for client, body, expected in (
         (first, {"stored_file": named}, (422, "INVALID_SHEET")),
-        (
-            first,
-            {"content": base64.b64encode(BOOK).decode(), "sheet_id": "RAB"},
-            (422, "INVALID_SHEET"),
-        ),
+        (first, {"sheet_id": "RAB"}, (422, "INVALID_SHEET")),
         (
             first,
             {"stored_file": named, "sheet": table, "sheet_id": "RAB"},
@@ -620,3 +616,80 @@ def test_a_form_a5_upload_with_another_akuns_upload_keeps_nothing(first, second,
 
     assert (response.status_code, code(response)) == (404, "STORED_FILE_NOT_FOUND")
     assert first.get(f"/api/procurements/{owner[0]}/documents").json()["items"] == []
+
+
+# --- the file itself is not taken any more -------------------------------------------
+
+
+def test_every_step_refuses_a_workbook_sent_as_content(first, owner):
+    procurement = first.post("/api/procurements", json=PROCUREMENT).json()
+    save_workspace(first, procurement["id"], TREE)
+    named = stored(first)
+    content = base64.b64encode(BOOK).decode()
+    steps = {
+        "/api/spreadsheet-readings": {"filename": "OE.xlsx", "role": "OE"},
+        f"/api/procurements/{owner[0]}/spreadsheets": {
+            "role": "OE",
+            "filename": "OE.xlsx",
+            "sheet_id": "RAB",
+        },
+        HISTORICAL: {"filename": "Arsip.xlsx", "sheet_id": "RAB"},
+        workspace_path(procurement["id"], "/completion"): {
+            "expected_revision": 1,
+            "tree": TREE,
+            "prices": PRICES,
+            "filename": "OE-PRC-2026-001.xlsx",
+            "sheet": WRITTEN_SHEET,
+        },
+    }
+
+    for path, body in steps.items():
+        alone = first.post(path, json={**body, "content": content})
+        # Sent beside a stored upload too: the file is named, never sent.
+        beside = first.post(
+            path, json={**body, "content": content, "stored_file": named}
+        )
+        for response in (alone, beside):
+            assert (response.status_code, code(response)) == (
+                422,
+                "STORED_FILE_REQUIRED",
+            ), path
+    # The stream answers the refusal as its one `error` message.
+    with first.stream(
+        "POST",
+        "/api/spreadsheet-readings/stream",
+        json={"filename": "OE.xlsx", "role": "OE", "content": content},
+    ) as response:
+        streamed = "".join(response.iter_text()).replace(" ", "")
+    assert '"code":"STORED_FILE_REQUIRED"' in streamed
+
+
+def test_a_workbook_too_large_for_a_named_body_is_refused_unread(first):
+    content = "A" * (64 * 1024)
+
+    response = first.post(
+        "/api/spreadsheet-readings",
+        json={"filename": "OE.xlsx", "content": content, "role": "OE"},
+    )
+
+    assert (response.status_code, code(response)) == (413, "DOCUMENT_TOO_LARGE")
+
+
+def test_both_pdf_steps_refuse_the_raw_pdf(first, owner, provider):
+    procurement_id, vendor_id = owner
+    headers = {"Content-Type": "application/pdf", "X-Document-Filename": "A5.pdf"}
+
+    upload = first.post(
+        f"/api/procurements/{procurement_id}/documents",
+        params={"role": "FORM_A5", "vendor_id": vendor_id},
+        content=PDF,
+        headers=headers,
+    )
+    extraction = first.post("/api/form-a5/extractions", content=PDF, headers=headers)
+
+    for response in (upload, extraction):
+        assert (response.status_code, code(response)) == (415, "STORED_FILE_REQUIRED")
+    assert provider.calls == 0
+    assert (
+        first.get(f"/api/procurements/{procurement_id}/documents").json()["items"] == []
+    )

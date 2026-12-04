@@ -131,7 +131,9 @@ def test_a_repair_that_makes_every_check_pass_is_used(start, caplog):
         (8, "8 T0", 1),
     ]
     # Tokens of both requests (1.200, 340 and 56 each).
-    (logged,) = [m for r in caplog.records if "SPREADSHEET" in (m := r.getMessage())]
+    (logged,) = [
+        m for r in caplog.records if (m := r.getMessage()).startswith("SPREADSHEET")
+    ]
     assert logged.startswith(
         "SPREADSHEET_READ provider=fake model=fake-structure-1 "
         "input_tokens=2400 output_tokens=680 thinking_tokens=112 seconds="
@@ -274,7 +276,9 @@ def test_at_most_two_rounds_are_sent_and_what_still_fails_keeps_its_label(
     assert len(fake.requests) == 3
     # Rows 7 and 11 lack a Volume and a Satuan, row 10 its Material, and the
     # total: 6 failed, 1 still fails.
-    (logged,) = [m for r in caplog.records if "SPREADSHEET" in (m := r.getMessage())]
+    (logged,) = [
+        m for r in caplog.records if (m := r.getMessage()).startswith("SPREADSHEET")
+    ]
     assert "input_tokens=3600 output_tokens=1020 thinking_tokens=168" in logged
     assert logged.endswith(" repairs=2 failed_checks=6>1")
 
@@ -294,7 +298,9 @@ def test_a_file_that_passes_every_check_at_once_is_asked_once(start, caplog):
 
     assert [checks(r) for r in table["rows"]] == [[]] * 5
     assert len(fake.requests) == 1
-    (logged,) = [m for r in caplog.records if "SPREADSHEET" in (m := r.getMessage())]
+    (logged,) = [
+        m for r in caplog.records if (m := r.getMessage()).startswith("SPREADSHEET")
+    ]
     assert "repairs=" not in logged
 
 
@@ -342,7 +348,9 @@ def test_a_repair_that_gets_no_answer_leaves_the_first_reading(start, fails, cap
     assert checks(rows[7]) == ["VOLUME_MISSING", "UNIT_MISSING"]
     # A repair that fails or is broken is sent once more; a late one is not.
     assert len(repairs_of(fake)) == (1 if fails == "too-late" else 2)
-    (logged,) = [m for r in caplog.records if "SPREADSHEET" in (m := r.getMessage())]
+    (logged,) = [
+        m for r in caplog.records if (m := r.getMessage()).startswith("SPREADSHEET")
+    ]
     assert logged.startswith("SPREADSHEET_READ ")
     assert logged.endswith(" repairs=1 failed_checks=3>3")
 

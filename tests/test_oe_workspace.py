@@ -3,7 +3,6 @@ Pengadaan kept on the server, Selesaikan OE installing the OE Pengadaan in
 one transaction, the OE status on the Pengadaan, and the OE upload closed
 while a Draft is open. Every value here is invented."""
 
-import base64
 import copy
 import uuid
 
@@ -12,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import create_app
+from tests.stored_files import post_workbook
 from tests.test_bank_data_oe import estimate, item
 from tests.test_spreadsheet_documents import amount, xlsx
 from tests.test_spreadsheet_documents import confirm as confirm_oe
@@ -150,16 +150,17 @@ def discard(client, procurement_id, revision):
 def finish(
     client, procurement_id, revision, *, tree=None, prices=None, sheet=None, marker=""
 ):
-    return client.post(
+    return post_workbook(
+        client,
         workspace_path(procurement_id, "/completion"),
-        json={
+        {
             "expected_revision": revision,
             "tree": TREE if tree is None else tree,
             "prices": PRICES if prices is None else prices,
             "filename": "OE-PRC-2026-001.xlsx",
-            "content": base64.b64encode(xlsx(f"workspace{marker}")).decode(),
             "sheet": WRITTEN_SHEET if sheet is None else sheet,
         },
+        content=xlsx(f"workspace{marker}"),
     )
 
 

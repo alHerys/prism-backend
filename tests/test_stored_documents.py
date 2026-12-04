@@ -20,6 +20,7 @@ from app.modules.extraction.contracts import (
     FormA5Candidate,
     ProviderOutput,
 )
+from tests.stored_files import post_pdf
 from tests.test_local_form_a5_parser import synthetic_pdf
 
 HTTPS = "https://testserver"
@@ -119,15 +120,13 @@ def owner(first):
 
 
 def upload(client, procurement_id, vendor_id, content, *, name="Form A5.pdf", **params):
-    query = {"role": "FORM_A5", "vendor_id": vendor_id, **params}
-    return client.post(
+    """As the frontend uploads it: the PDF stored in parts, then named."""
+    return post_pdf(
+        client,
         f"/api/procurements/{procurement_id}/documents",
-        params=query,
-        content=content,
-        headers={
-            "Content-Type": "application/pdf",
-            "X-Document-Filename": name.replace(" ", "%20"),
-        },
+        content,
+        filename=name.replace(" ", "%20"),
+        params={"role": "FORM_A5", "vendor_id": vendor_id, **params},
     )
 
 
@@ -235,7 +234,8 @@ def test_the_file_is_stored_under_a_generated_key_never_the_filename(
         row = db.scalar(select(DocumentRow))
         assert row is not None
         assert row.storage_key == f"documents/{document['id']}/original.pdf"
-    stored = sorted(p.name for p in (tmp_path / "originals").rglob("*") if p.is_file())
+    documents = tmp_path / "originals" / "documents"
+    stored = sorted(p.name for p in documents.rglob("*") if p.is_file())
     assert stored == ["original.pdf"]
 
 
@@ -293,25 +293,18 @@ def test_the_local_reader_reads_a_synthetic_form_a5(database, tmp_path, session_
 
 
 @pytest.mark.parametrize(
-    ("content", "content_type", "name", "status", "error"),
+    ("content", "name", "status", "error"),
     [
-        (b"not a pdf", "application/pdf", "a.pdf", 415, "DOCUMENT_TYPE_MISMATCH"),
-        (b"%PDF-1.7 broken", "application/pdf", "a.pdf", 422, "DOCUMENT_UNREADABLE"),
-        (b"", "application/pdf", "a.pdf", 422, "EMPTY_DOCUMENT"),
-        (b"PK\x03\x04", "application/pdf", "a.xlsx", 415, "UNSUPPORTED_DOCUMENT"),
-        (b"%PDF-", "text/plain", "a.pdf", 415, "UNSUPPORTED_DOCUMENT"),
+        (b"not a pdf", "a.pdf", 415, "DOCUMENT_TYPE_MISMATCH"),
+        (b"%PDF-1.7 broken", "a.pdf", 422, "DOCUMENT_UNREADABLE"),
+        (blank_pdf(), "a.xlsx", 415, "UNSUPPORTED_DOCUMENT"),
     ],
 )
 def test_files_that_are_not_readable_pdfs_are_refused_before_extraction(
-    first, owner, provider, content, content_type, name, status, error
+    first, owner, provider, content, name, status, error
 ):
     procurement_id, vendor_id = owner
-    response = first.post(
-        f"/api/procurements/{procurement_id}/documents",
-        params={"role": "FORM_A5", "vendor_id": vendor_id},
-        content=content,
-        headers={"Content-Type": content_type, "X-Document-Filename": name},
-    )
+    response = upload(first, procurement_id, vendor_id, content, name=name)
     assert response.status_code == status
     assert code(response) == error
     assert provider.calls == 0
@@ -386,8 +379,8 @@ def test_only_a_vendor_form_a5_can_be_uploaded_here(first, owner, params):
     response = first.post(
         f"/api/procurements/{procurement_id}/documents",
         params=query,
-        content=blank_pdf(),
-        headers={"Content-Type": "application/pdf", "X-Document-Filename": "a.pdf"},
+        content=b'{"stored_file": {}}',
+        headers={"Content-Type": "application/json", "X-Document-Filename": "a.pdf"},
     )
     assert response.status_code == 422
     assert code(response) == "INVALID_DOCUMENT_ROLE"
@@ -460,9 +453,9 @@ def test_every_document_route_needs_a_session(application, owner):
             upload(anonymous, procurement_id, vendor_id, blank_pdf()),
             anonymous.post(
                 "/api/form-a5/extractions",
-                content=blank_pdf(),
+                content=b'{"stored_file": {}}',
                 headers={
-                    "Content-Type": "application/pdf",
+                    "Content-Type": "application/json",
                     "X-Document-Filename": "a.pdf",
                 },
             ),

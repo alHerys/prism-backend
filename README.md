@@ -150,11 +150,11 @@ route needs a session.
 
 | Route | Answer |
 | --- | --- |
-| `POST /api/procurements/{id}/documents?role=FORM_A5&vendor_id=…[&replaces=…]` raw PDF body, or `application/json` `{"stored_file": {id, sha256}}`; `X-Document-Filename` (percent-encoded) | `201` with the document and its extraction |
+| `POST /api/procurements/{id}/documents?role=FORM_A5&vendor_id=…[&replaces=…]` `application/json` `{"stored_file": {id, sha256}}` (a raw PDF body: `415 STORED_FILE_REQUIRED`); `X-Document-Filename` (percent-encoded) | `201` with the document and its extraction |
 | `GET /api/procurements/{id}/documents` | `{"items":[...]}`, oldest first, replaced and removed included |
 | `GET /api/documents` | Every document of the team, same shape |
 | `GET /api/procurements/{id}/documents/{document_id}/content` | The original bytes, `inline`, `no-store`, `nosniff` |
-| `POST /api/form-a5/extractions` raw PDF body, or `{"stored_file": {id, sha256}}` as above | Candidate only, nothing stored (the drop area reads before the Vendor exists) |
+| `POST /api/form-a5/extractions` `{"stored_file": {id, sha256}}` as above | Candidate only, nothing stored (the drop area reads before the Vendor exists) |
 
 A document is `{id, procurement_id, vendor_id, role, original_filename,
 content_type, byte_size, sha256, uploaded_at, uploaded_by: {account_id, name},
@@ -257,13 +257,14 @@ the readings it held are then kept for `PRISM_SPREADSHEET_UNLINKED_READING_HOURS
 from that moment. Logs carry kind, sizes, part counts and codes, never content
 or a file name.
 
-Steps that take a file name a whole upload instead, with `stored_file: {id,
-sha256}` (the SHA-256 of the bytes the browser holds) in place of `content`:
-the spreadsheet reading and its stream, the OE and Rincian Penawaran upload,
-the OE Historis upload and Selesaikan OE; the Form A5 upload and
-`POST /api/form-a5/extractions` take `{"stored_file": {...}}` as an
-`application/json` body in place of the PDF, with the same
-`X-Document-Filename`. Each step locks the upload's row and sets its
+Steps that take a file name a whole upload, with `stored_file: {id, sha256}`
+(the SHA-256 of the bytes the browser holds), never the file itself: the
+spreadsheet reading and its stream, the OE and Rincian Penawaran upload, the
+OE Historis upload and Selesaikan OE (a body with base64 `content` is `422
+STORED_FILE_REQUIRED`); the Form A5 upload and `POST /api/form-a5/extractions`
+take `{"stored_file": {...}}` as an `application/json` body, with the same
+`X-Document-Filename` (any other body, such as the raw PDF, is `415
+STORED_FILE_REQUIRED`, unread). Each step locks the upload's row and sets its
 `touched_at` before it reads the file. Refusals: `404 STORED_FILE_NOT_FOUND`
 (none, another Akun's or swept: send the file again), `409
 STORED_FILE_INCOMPLETE` (still receiving), `409 STORED_FILE_MISMATCH` (another
@@ -287,7 +288,7 @@ volume, Harga Satuan and Jumlah Harga, in `spreadsheet_rows`.
 
 | Route | Answer |
 | --- | --- |
-| `POST /api/procurements/{id}/spreadsheets` `{role: OE\|VENDOR_BID, vendor_id?, replaces?: {document_id, expected_revision}, filename, content (base64 .xlsx, .xlsm or .xls) or drive_file: {id, sha256} or stored_file: {id, sha256}, sheet or (stored_file only) sheet_id}` | `201`, the document with `spreadsheet`. With `sheet_id` the table is taken from the reading of the stored file (the kept answer, figures taken again; read again when none is kept), `422 SHEET_NOT_IN_READING` when it has none of that `id` |
+| `POST /api/procurements/{id}/spreadsheets` `{role: OE\|VENDOR_BID, vendor_id?, replaces?: {document_id, expected_revision}, filename, drive_file: {id, sha256} or stored_file: {id, sha256} (.xlsx, .xlsm or .xls), sheet or (stored_file only) sheet_id}` | `201`, the document with `spreadsheet`. `content` (the file itself): `422 STORED_FILE_REQUIRED`. With `sheet_id` the table is taken from the reading of the stored file (the kept answer, figures taken again; read again when none is kept), `422 SHEET_NOT_IN_READING` when it has none of that `id` |
 | `GET /api/procurements/{id}/documents/{document_id}/spreadsheet` | The review with `candidate` (as read), `reviewed` (null until confirmed) and `edits` |
 | `POST /api/procurements/{id}/documents/{document_id}/spreadsheet/confirmation` `{expected_revision, edits: [{row_id, field, value}], acknowledged}` | The document, confirmed |
 | `DELETE /api/procurements/{id}/documents/{document_id}?expected_revision=…` | The document, marked removed; file and table kept |
@@ -317,7 +318,7 @@ replacement), `CONFIRMED` with the corrected cells in its details, `REMOVED`.
 
 #### Reading on the server
 
-`POST /api/spreadsheet-readings` `{filename, content (base64 .xlsx, .xlsm or .xls) or drive_file: {id, sha256} or stored_file: {id, sha256}, role: OE|VENDOR_BID|null}`
+`POST /api/spreadsheet-readings` `{filename, drive_file: {id, sha256} or stored_file: {id, sha256}, role: OE|VENDOR_BID|null}` (at most 64 KiB; `content`: `422 STORED_FILE_REQUIRED`)
 reads the detail tables of an OE or Rincian Penawaran without storing the file:
 `200 {document_kind: OE|VENDOR_BID|NOT_INPUT, sheet_id, sheets}`, each sheet in the
 upload's `sheet` shape. `POST /api/spreadsheet-readings/stream` takes the same
@@ -531,7 +532,7 @@ Historis belongs to no Pengadaan. Money is decimal text; an empty price is
 
 | Route | Answer |
 | --- | --- |
-| `POST /api/bank/historical-documents` `{"filename","content" or "stored_file","sheet" or "sheet_id"}` | `201` with the OE Historis as a Draft and its `items`. `content` is the workbook in base64 (.xlsx, .xlsm or .xls, kept as it is under its own content type, as for an OE Pengadaan), or `stored_file` names it; `sheet` the reading of the OE table (as for an OE Pengadaan, with its kop as `heading`): in the server runtime the table the spreadsheet reader answered, with its `checks`, `derived` and `warnings`; with `stored_file`, `sheet_id` alone takes that table from the reading (`role` `OE`), as for an OE Pengadaan. Contents already in Bank Data OE, as an OE Historis or a confirmed current OE Pengadaan, are refused `409 ALREADY_IN_BANK` ("Sudah ada") |
+| `POST /api/bank/historical-documents` `{"filename","stored_file","sheet" or "sheet_id"}` | `201` with the OE Historis as a Draft and its `items`. `stored_file` names the workbook (.xlsx, .xlsm or .xls, kept as it is under its own content type, as for an OE Pengadaan; `content`: `422 STORED_FILE_REQUIRED`); `sheet` the reading of the OE table (as for an OE Pengadaan, with its kop as `heading`): in the server runtime the table the spreadsheet reader answered, with its `checks`, `derived` and `warnings`; with `stored_file`, `sheet_id` alone takes that table from the reading (`role` `OE`), as for an OE Pengadaan. Contents already in Bank Data OE, as an OE Historis or a confirmed current OE Pengadaan, are refused `409 ALREADY_IN_BANK` ("Sudah ada") |
 | `GET /api/bank/historical-documents` | `{"items":[...]}`, newest upload first |
 | `GET /api/bank/historical-documents/{id}` | The OE Historis with `items`: each Item Pekerjaan with a Satuan (`description`, `unit`, `material`, `services`, `location`, `checks`: the reader's labels on its row, `[]` without) |
 | `GET /api/bank/historical-documents/{id}/content` | The original workbook |
@@ -577,7 +578,7 @@ Pekerjaan only inside a Kelompok; numbers, prices and sums are not kept.
 | `GET /api/bank/workspaces/{procurement_id}` | `{procurement_id, oe_status, draft}`; `draft` only while `oe_status` is `draft` or `done` |
 | `PUT /api/bank/workspaces/{procurement_id}` `{"expected_revision","tree"}` | Keeps the tree. `expected_revision` is `null` while there is no Draft; an empty tree then keeps nothing. Refused `409 OE_UPLOADED`, `409 OE_DONE`, `409 STALE_REVISION`, `422 INVALID_TREE`/`INVALID_VALUE` |
 | `DELETE /api/bank/workspaces/{procurement_id}?expected_revision=` | "Hapus draft": `oe_status` `none`. `404` without a Draft, `409 OE_DONE`, `409 OE_UPLOADED` |
-| `POST /api/bank/workspaces/{procurement_id}/completion` `{"expected_revision","tree","prices","filename","content" or "stored_file","sheet"}` | Selesaikan OE in one transaction: keeps the tree, uploads the XLSX the page wrote (`content` base64 or a `stored_file` of it, `sheet` the browser's reading of it, always sent) as the OE Pengadaan, confirms it, and makes the Draft `DONE` with `prices` (`{item id: {material, service}}`). Refused `422 OE_UNPRICED` (no Item, or an Item without harga), `422 WARNING_REQUIRED` (the file reads with warnings), `422 OE_UNRESOLVED`, and as `PUT`; nothing changes then |
+| `POST /api/bank/workspaces/{procurement_id}/completion` `{"expected_revision","tree","prices","filename","stored_file","sheet"}` | Selesaikan OE in one transaction: keeps the tree, uploads the XLSX the page wrote (a `stored_file` of it, `content`: `422 STORED_FILE_REQUIRED`; `sheet` the browser's reading of it, always sent) as the OE Pengadaan, confirms it, and makes the Draft `DONE` with `prices` (`{item id: {material, service}}`). Refused `422 OE_UNPRICED` (no Item, or an Item without harga), `422 WARNING_REQUIRED` (the file reads with warnings), `422 OE_UNRESOLVED`, and as `PUT`; nothing changes then |
 
 `draft` is `{status: "DRAFT"|"DONE", revision, tree, created_at, created_by,
 updated_at, updated_by, document_id, prices, finished_at, finished_by}`.
@@ -940,7 +941,7 @@ only. Novita/provider compatibility remains unverified.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| POST | `/api/documents/procurements/{p}` | Upload raw binary source |
+| POST | `/api/documents/procurements/{p}` | Upload raw binary source (legacy; the frontend does not call it) |
 | GET | `/api/documents/procurements/{p}` | List source metadata |
 | GET | `/api/documents/procurements/{p}/{d}` | Read source metadata |
 
@@ -1363,8 +1364,9 @@ commands retain their separate handling.
 
 ## Experimental Form A5 vendor intake
 
-`POST /api/form-a5/extractions` accepts one PDF as a raw `application/pdf` body with
-an `X-Document-Filename` header containing its percent-encoded UTF-8 filename.
+`POST /api/form-a5/extractions` takes one PDF named as a stored upload
+(`application/json` `{"stored_file": {id, sha256}}`, see Stored uploads) with an
+`X-Document-Filename` header containing its percent-encoded UTF-8 filename.
 The response contains the SHA-256 of the original bytes, a nullable vendor name,
 quoted evidence, five nullable aggregate decimal strings and review warnings.
 TKDN values are ratios between zero and one. Missing values remain missing.

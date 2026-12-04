@@ -3,7 +3,6 @@ any Pengadaan, their publication as Referensi Historis, the confirmed OE of a
 Pengadaan entering Bank Data OE, and Bantuan Estimasi from both. Every value
 here is invented."""
 
-import base64
 import copy
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -13,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import create_app
+from tests.stored_files import post_workbook
 from tests.test_spreadsheet_documents import SHEET, amount, xlsx
 from tests.test_spreadsheet_documents import confirm as confirm_oe
 from tests.test_spreadsheet_documents import path as document_path
@@ -102,13 +102,14 @@ def second(application, session_for):
 
 
 def upload(client, *, marker="historis", sheet=None, filename="OE-Historis-2024.xlsx"):
-    return client.post(
+    return post_workbook(
+        client,
         HISTORICAL,
-        json={
+        {
             "filename": filename,
-            "content": base64.b64encode(xlsx(marker)).decode(),
             "sheet": sheet if sheet is not None else HISTORICAL_SHEET,
         },
+        content=xlsx(marker),
     )
 
 
@@ -455,13 +456,8 @@ def test_a_confirmed_oe_pengadaan_enters_bank_data_oe_without_a_draft(
     summary = first.get("/api/bank/summary").json()
     assert (summary["reference_count"], summary["units"]) == (1, ["ls"])
     # Its file is in Bank Data OE: the same contents are "Sudah ada".
-    again = first.post(
-        HISTORICAL,
-        json={
-            "filename": "OE.xlsx",
-            "content": base64.b64encode(xlsx()).decode(),
-            "sheet": SHEET,
-        },
+    again = post_workbook(
+        first, HISTORICAL, {"filename": "OE.xlsx", "sheet": SHEET}, content=xlsx()
     )
     assert (again.status_code, code(again)) == (409, "ALREADY_IN_BANK")
 

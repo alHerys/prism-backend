@@ -1,10 +1,10 @@
 """Form A5 read before its Vendor is known (the drop area of a Pengadaan).
 
-The PDF, sent as the body or named as a stored upload (data-contracts §23.5),
-goes through the same extraction seam as an upload, but nothing is
-stored: the Evaluator reviews the candidate first, and the PDF is uploaded to
-the Vendor when the Form A5 is published. One PDF per request; batches are
-orchestrated by the frontend.
+The PDF, named as a stored upload (data-contracts §23.5; a raw PDF body is
+refused `415 STORED_FILE_REQUIRED`), goes through the same extraction seam as
+an upload, but nothing is stored: the Evaluator reviews the candidate first,
+and the PDF is uploaded to the Vendor when the Form A5 is published. One PDF
+per request; batches are orchestrated by the frontend.
 """
 
 import hashlib

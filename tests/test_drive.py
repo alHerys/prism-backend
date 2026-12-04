@@ -3,7 +3,6 @@ PostgreSQL, with an in-memory Drive (`tests/drive_fake.py`). Every file and
 name is invented; nothing leaves the machine."""
 
 import asyncio
-import base64
 import functools
 import hashlib
 import time
@@ -27,6 +26,7 @@ from app.modules.extraction.contracts import (
     ProviderOutput,
 )
 from tests.drive_fake import FakeDrive
+from tests.stored_files import post_pdf
 from tests.test_document_validation import make_xlsx, workbook_parts
 from tests.test_spreadsheet_documents import FIX, SHEET
 from tests.test_spreadsheet_reading import RAB, macro_sheet, workbook
@@ -865,11 +865,12 @@ def save_form_a5(client, procurement_id, vendor_name, content):
     vendor = client.post(
         f"/api/procurements/{procurement_id}/vendors", json={"name": vendor_name}
     ).json()
-    document = client.post(
+    document = post_pdf(
+        client,
         f"/api/procurements/{procurement_id}/documents",
+        content,
+        filename="Form-A5.pdf",
         params={"role": "FORM_A5", "vendor_id": vendor["id"]},
-        content=content,
-        headers={"Content-Type": PDF_MIME, "X-Document-Filename": "Form-A5.pdf"},
     ).json()
     path = f"/api/procurements/{procurement_id}/documents/{document['id']}/review"
     saved = client.put(
@@ -1016,7 +1017,10 @@ def test_a_drive_file_upload_needs_the_bytes_the_browser_read(
         json={
             "role": "OE",
             "filename": "OE.xlsx",
-            "content": base64.b64encode(book()).decode(),
+            "stored_file": {
+                "id": "00000000-0000-4000-8000-000000000001",
+                "sha256": "0" * 64,
+            },
             "drive_file": {"id": file["source_url"].split("/")[-2], "sha256": "0" * 64},
             "sheet": SHEET,
         },

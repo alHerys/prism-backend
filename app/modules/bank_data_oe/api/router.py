@@ -1,12 +1,12 @@
 """Bank Data OE over HTTP: OE Historis, Referensi Historis and Bantuan Estimasi.
 
-The upload is one JSON body holding the XLSX (base64) and the table read from
-it, as for an OE Pengadaan: the table the server's spreadsheet reader answered
-(§22), or the browser's own reading where the server does not read; the body
-is bounded before it is decoded. In place of the XLSX it may name a stored
-upload of this Akun (`stored_file`, data-contracts §23.5), and then send only
-the `sheet_id` of the reading in place of the table. Money travels as decimal
-text.
+The upload is one JSON body naming the workbook, a stored upload of this Akun
+(`stored_file`, data-contracts §23.5), with the table read from it, as for an
+OE Pengadaan: the table the server's spreadsheet reader answered (§22), or the
+browser's own reading where the server does not read; or only the `sheet_id`
+of the reading in place of the table. A body that still sends the workbook as
+base64 `content` is refused `STORED_FILE_REQUIRED`; the body is bounded before
+it is parsed. Money travels as decimal text.
 """
 
 import json
@@ -27,14 +27,14 @@ from app.modules.accounts.api.guard import CurrentAccount
 from app.modules.documents.api.spreadsheet_router import (
     SHEET_DEPTH,
     SHEET_TOKENS,
+    UPLOAD_BODY_BYTES,
     _filename,
-    _upload_limit,
 )
 from app.modules.documents.api.stored_router import StoredFileIn, read_bounded_body
 from app.modules.documents.application.workbooks import (
-    exactly_one,
     names_one_table,
     read_table,
+    refuse_sent_content,
     workbook_file,
 )
 from app.modules.documents.contracts import DocumentError, DocumentRole
@@ -175,14 +175,13 @@ def _detail(db, document_id: uuid.UUID) -> dict:
 
 class HistoricalUploadIn(BaseModel):
     """`sheet` is the `SpreadsheetSheet` of the OE table as read, with its
-    `heading` (kop) when read, or `sheet_id` names it in the reading of a
-    `stored_file`; exactly one of them. `content` is the original .xlsx,
-    .xlsm or .xls, base64, or `stored_file` names it; exactly one of them."""
+    `heading` (kop) when read, or `sheet_id` names it in the reading of the
+    `stored_file`; exactly one of them. `stored_file` names the original
+    .xlsx, .xlsm or .xls."""
 
     model_config = ConfigDict(extra="forbid")
     filename: Annotated[str, Field(max_length=1024)]
-    content: str | None = None
-    stored_file: StoredFileIn | None = None
+    stored_file: StoredFileIn
     sheet: Sheet | None = None
     sheet_id: Annotated[str, Field(min_length=1, max_length=400)] | None = None
 
@@ -195,6 +194,7 @@ def _parse(body: bytes) -> tuple[HistoricalUploadIn, dict[str, Any] | None]:
     try:
         upload = HistoricalUploadIn.model_validate_json(body)
     except ValidationError as exc:
+        refuse_sent_content(exc)
         raise DocumentError("INVALID_SHEET") from exc
     return upload, json.loads(body).get("sheet")
 
@@ -210,22 +210,15 @@ async def upload_historical(
     """Uploads an OE Historis with the table read from it, as a
     Draft. Contents already in Bank Data OE are refused `ALREADY_IN_BANK`."""
     settings = request.app.state.settings
-    body = await read_bounded_body(
-        request, _upload_limit(settings.max_spreadsheet_bytes)
-    )
+    body = await read_bounded_body(request, UPLOAD_BODY_BYTES)
     upload, sheet = await run_in_threadpool(_parse, body)
     name = _filename(upload.filename)
-    extension, _ = spreadsheet_kind(name)
-    if not exactly_one(upload.content, upload.stored_file) or not names_one_table(
-        upload.sheet, upload.sheet_id, upload.stored_file
-    ):
+    # A name that is no workbook is refused before anything is read.
+    spreadsheet_kind(name)
+    if not names_one_table(upload.sheet, upload.sheet_id, upload.stored_file):
         raise DocumentError("INVALID_SHEET")
     extension, content = await workbook_file(
-        request.app.state.stored_uploads,
-        account,
-        extension=extension,
-        content=upload.content,
-        stored_file=upload.stored_file,
+        request.app.state.stored_uploads, account, stored_file=upload.stored_file
     )
     if upload.sheet_id is not None:
         sheet = await read_table(
@@ -509,14 +502,13 @@ class SaveWorkspaceIn(BaseModel):
 
 class FinishWorkspaceIn(SaveWorkspaceIn):
     """The tree as finished, the harga satuan of each Item by id as the table
-    shows them, and the XLSX the page wrote from them (base64 `content`, or a
-    `stored_file` of it; exactly one) with the table the browser read from it:
-    PRISM's own layout, which the server's reader does not read."""
+    shows them, and the XLSX the page wrote from them (a `stored_file`) with
+    the table the browser read from it: PRISM's own layout, which the
+    server's reader does not read."""
 
     prices: dict[str, Any]
     filename: Annotated[str, Field(max_length=1024)]
-    content: str | None = None
-    stored_file: StoredFileIn | None = None
+    stored_file: StoredFileIn
     sheet: Sheet
 
 
@@ -528,7 +520,10 @@ def _parse_json(body: bytes, model, *, depth: int, tokens: int):
     try:
         return model.model_validate_json(body), json.loads(body)
     except ValidationError as exc:
-        sheet = any(error["loc"][:1] == ("sheet",) for error in exc.errors())
+        refuse_sent_content(exc)
+        sheet = any(
+            error["loc"][:1] in (("sheet",), ("stored_file",)) for error in exc.errors()
+        )
         raise BankError("INVALID_SHEET" if sheet else "INVALID_TREE") from exc
 
 
@@ -579,9 +574,7 @@ async def finish_workspace(
     """Selesaikan OE: the written XLSX becomes the confirmed OE Pengadaan and
     the Draft Selesai, in one transaction."""
     settings = request.app.state.settings
-    body = await read_bounded_body(
-        request, _upload_limit(settings.max_upload_bytes) + TREE_BYTES
-    )
+    body = await read_bounded_body(request, UPLOAD_BODY_BYTES + TREE_BYTES)
     parsed, raw = await run_in_threadpool(
         _parse_json,
         body,
@@ -594,14 +587,8 @@ async def finish_workspace(
     extension, content_type = validator.describe(name, XLSX_MIME)
     if extension != "xlsx":
         raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
-    if not exactly_one(parsed.content, parsed.stored_file):
-        raise DocumentError("INVALID_SHEET")
     kept, content = await workbook_file(
-        request.app.state.stored_uploads,
-        account,
-        extension=extension,
-        content=parsed.content,
-        stored_file=parsed.stored_file,
+        request.app.state.stored_uploads, account, stored_file=parsed.stored_file
     )
     if kept != "xlsx":
         raise DocumentError("UNSUPPORTED_DOCUMENT", 415)

@@ -7,7 +7,6 @@ Nothing here reaches Gemini.
 """
 
 import asyncio
-import base64
 import copy
 import io
 import json
@@ -38,6 +37,7 @@ from app.modules.extraction.structured import (
     Usage,
 )
 from tests.linked_workbook import linked_workbook
+from tests.stored_files import name_file, stored_file
 from tests.test_gemini_extraction import KEY, Script, Sleeps
 from tests.test_stored_documents import HTTPS, code
 from tests.xls_builder import XlsSheet, make_xls
@@ -326,13 +326,16 @@ def start(database, session_for, tmp_path):
 
 
 def read(client, content: bytes, *, filename="OE Fiktif.xlsx", role="OE"):
+    """As the frontend reads it: the workbook stored in parts, then named; or
+    the refusal of the stored upload, whose checks are the reading's."""
+    # Stored as a workbook; the reading checks the name it is given.
+    stored_as = filename if filename.endswith((".xlsx", ".xlsm", ".xls")) else "OE.xlsx"
+    named = name_file(client, content, filename=stored_as)
+    if not isinstance(named, dict):
+        return named
     return client.post(
         "/api/spreadsheet-readings",
-        json={
-            "filename": filename,
-            "content": base64.b64encode(content).decode("ascii"),
-            "role": role,
-        },
+        json={"filename": filename, "stored_file": named, "role": role},
     )
 
 
@@ -1313,7 +1316,9 @@ def test_an_answer_that_fails_a_check_is_not_used(start, reason, change, caplog)
 
     assert response.status_code == 503
     assert code(response) == "SPREADSHEET_NOT_READ"
-    (line,) = [m for r in caplog.records if "SPREADSHEET" in (m := r.getMessage())]
+    (line,) = [
+        m for r in caplog.records if (m := r.getMessage()).startswith("SPREADSHEET")
+    ]
     assert line.startswith("SPREADSHEET_READ_FAILED provider=fake")
     assert line.endswith(f" code=INVALID_ANSWER reason={reason}")
     assert "input_tokens=1200 output_tokens=340 thinking_tokens=56" in line
@@ -1336,7 +1341,9 @@ def test_an_ai_that_fails_leaves_the_file_unread(start, failure, logged, caplog)
     assert response.status_code == 503
     assert code(response) == "SPREADSHEET_NOT_READ"
     assert len(ai.requests) == 1
-    (line,) = [m for r in caplog.records if "SPREADSHEET" in (m := r.getMessage())]
+    (line,) = [
+        m for r in caplog.records if (m := r.getMessage()).startswith("SPREADSHEET")
+    ]
     assert logged in line
     assert "Mobilisasi" not in caplog.text and "1500000" not in caplog.text
 
@@ -1515,7 +1522,9 @@ def test_a_long_sheet_is_read_in_parts_sent_together_and_joined_into_one_tree(
     assert rows[10]["services"] == value("4000", "H10")
     # The joined table is checked as one: its TOTAL is the sum of every part.
     assert response.json()["sheets"][0]["warnings"] == []
-    (line,) = [m for r in caplog.records if "SPREADSHEET" in (m := r.getMessage())]
+    (line,) = [
+        m for r in caplog.records if (m := r.getMessage()).startswith("SPREADSHEET")
+    ]
     assert "input_tokens=3600 output_tokens=1020 thinking_tokens=168" in line
 
 
@@ -1634,7 +1643,9 @@ def test_a_part_that_fails_is_sent_once_more(start, failure, caplog):
 
     assert list(rows) == [4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
     assert len(failed) == 1 and len(parts_of(ai)) == 3
-    (line,) = [m for r in caplog.records if "SPREADSHEET" in (m := r.getMessage())]
+    (line,) = [
+        m for r in caplog.records if (m := r.getMessage()).startswith("SPREADSHEET")
+    ]
     # Every request counts, the one that failed too.
     if failure is None:
         assert "input_tokens=4800 output_tokens=1360 thinking_tokens=224" in line
@@ -1685,7 +1696,9 @@ def test_a_part_that_fails_twice_leaves_the_file_unread(
         response = read(client, workbook(LONG))
 
     assert (response.status_code, code(response)) == (503, "SPREADSHEET_NOT_READ")
-    (line,) = [m for r in caplog.records if "SPREADSHEET" in (m := r.getMessage())]
+    (line,) = [
+        m for r in caplog.records if (m := r.getMessage()).startswith("SPREADSHEET")
+    ]
     assert line.startswith("SPREADSHEET_READ_FAILED")
     assert line.endswith(f" code={reason}")
     if broken_request in ("part", "error"):
@@ -1728,7 +1741,9 @@ def test_a_reading_that_outlasts_its_deadline_leaves_the_file_unread(start, capl
         response = read(client, workbook(RAB))
 
     assert (response.status_code, code(response)) == (503, "SPREADSHEET_NOT_READ")
-    (line,) = [m for r in caplog.records if "SPREADSHEET" in (m := r.getMessage())]
+    (line,) = [
+        m for r in caplog.records if (m := r.getMessage()).startswith("SPREADSHEET")
+    ]
     assert line.startswith("SPREADSHEET_READ_FAILED")
     assert line.endswith(" code=DEADLINE")
 
@@ -1751,7 +1766,6 @@ def test_without_permission_for_external_ai_nothing_is_opened_or_sent(start):
     [
         (b"PK\x03\x04 not a workbook", "OE.xlsx", 422, "DOCUMENT_UNREADABLE"),
         (b"%PDF-1.7", "OE.xlsx", 415, "DOCUMENT_TYPE_MISMATCH"),
-        (b"", "OE.xlsx", 422, "EMPTY_DOCUMENT"),
         (workbook(RAB), "OE.pdf", 415, "UNSUPPORTED_DOCUMENT"),
         (workbook(RAB), "../OE.xlsx", 422, "INVALID_DOCUMENT_FILENAME"),
     ],
@@ -1923,15 +1937,15 @@ def test_an_xls_that_cannot_be_opened_never_reaches_the_ai(start, content, error
     assert ai.requests == []
 
 
-def test_content_that_is_not_base64_cannot_be_opened(start):
+def test_a_workbook_sent_as_content_is_not_read(start):
     client, ai = start(ANSWER)
 
     response = client.post(
         "/api/spreadsheet-readings",
-        json={"filename": "OE.xlsx", "content": "bukan base64!", "role": "OE"},
+        json={"filename": "OE.xlsx", "content": "UEsDBA==", "role": "OE"},
     )
 
-    assert (response.status_code, code(response)) == (422, "DOCUMENT_UNREADABLE")
+    assert (response.status_code, code(response)) == (422, "STORED_FILE_REQUIRED")
     assert ai.requests == []
 
 
@@ -1986,14 +2000,21 @@ def test_a_reading_keeps_no_file_and_logs_its_tokens_without_content(
 ):
     client, _ = start(ANSWER)
     runtime = tmp_path / "runtime"
+    stored = stored_file(client, workbook(RAB), filename="OE Rahasia.xlsx")
+    # The stored upload is the browser's; the reading adds no file of its own.
     before = sorted(runtime.rglob("*"))
 
     with caplog.at_level("INFO", logger="app.extraction"):
-        response = read(client, workbook(RAB), filename="OE Rahasia.xlsx")
+        response = client.post(
+            "/api/spreadsheet-readings",
+            json={"filename": "OE Rahasia.xlsx", "stored_file": stored, "role": "OE"},
+        )
 
     assert response.status_code == 200
     assert sorted(runtime.rglob("*")) == before
-    (line,) = [m for r in caplog.records if "SPREADSHEET" in (m := r.getMessage())]
+    (line,) = [
+        m for r in caplog.records if (m := r.getMessage()).startswith("SPREADSHEET")
+    ]
     assert line.startswith(
         "SPREADSHEET_READ provider=fake model=fake-structure-1 "
         "input_tokens=1200 output_tokens=340 thinking_tokens=56 seconds="

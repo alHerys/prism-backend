@@ -6,10 +6,9 @@ structure. Each expected figure and label is worked out by hand in the test,
 never recomputed the way the code does. Nothing here reaches Gemini.
 """
 
-import base64
-
 import pytest
 
+from tests.stored_files import post_workbook
 from tests.test_spreadsheet_reading import (  # noqa: F401  (fixtures)
     ANSWER,
     COLUMNS,
@@ -1191,14 +1190,11 @@ def test_a_checked_reading_is_uploaded_and_kept_with_its_labels(start):
     (table,) = read(client, content).json()["sheets"]
     procurement = client.post("/api/procurements", json=PROCUREMENT).json()
 
-    uploaded = client.post(
+    uploaded = post_workbook(
+        client,
         f"/api/procurements/{procurement['id']}/spreadsheets",
-        json={
-            "role": "OE",
-            "filename": "OE Fiktif.xlsx",
-            "content": base64.b64encode(content).decode("ascii"),
-            "sheet": table,
-        },
+        {"role": "OE", "filename": "OE Fiktif.xlsx", "sheet": table},
+        content=content,
     )
 
     assert uploaded.status_code == 201, uploaded.text

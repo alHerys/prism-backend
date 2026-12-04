@@ -1,15 +1,14 @@
 """The workbook a step names, and the table it names in that workbook's reading.
 
 A step that takes a workbook (reading it, saving an OE, a Rincian Penawaran or
-an OE Historis, finishing an OE Workspace) gets it one of three ways: the
-bytes as base64 `content`, a Folder Pengadaan file PRISM keeps (`drive_file`),
-or a whole stored upload of the Akun (`stored_file`, data-contracts §23.5).
-With a stored upload a save may name its table by `sheet_id` in the reading of
-that file (§22.7) instead of sending the table.
+an OE Historis, finishing an OE Workspace) never takes its bytes in the body:
+it names a Folder Pengadaan file PRISM keeps (`drive_file`) or a whole stored
+upload of the Akun (`stored_file`, data-contracts §23.5). A body that still
+sends the file as base64 `content` is refused `STORED_FILE_REQUIRED`. With a
+stored upload a save may name its table by `sheet_id` in the reading of that
+file (§22.7) instead of sending the table.
 """
 
-import base64
-import binascii
 import json
 import uuid
 from collections.abc import Callable
@@ -55,12 +54,25 @@ def names_one_table(
     )
 
 
+def sent_content(error: ValidationError) -> bool:
+    """True when the body was refused for sending the file itself as
+    `content`, which no step takes any more (data-contracts §23.5)."""
+    return any(
+        e["type"] == "extra_forbidden" and tuple(e["loc"]) == ("content",)
+        for e in error.errors()
+    )
+
+
+def refuse_sent_content(error: ValidationError) -> None:
+    """`STORED_FILE_REQUIRED` for a body that sends the file as `content`."""
+    if sent_content(error):
+        raise DocumentError("STORED_FILE_REQUIRED") from error
+
+
 async def workbook_file(
     uploads: StoredUploads,
     account: Account,
     *,
-    extension: str,
-    content: str | None,
     stored_file: NamedFile | None = None,
     read_drive_file: Callable[[], tuple[str, bytes]] | None = None,
 ) -> tuple[str, bytes]:
@@ -68,23 +80,18 @@ async def workbook_file(
 
     A stored upload of `account` gives its own extension. A Folder Pengadaan
     file is read by `read_drive_file`, run in a thread, and refused
-    `UNSUPPORTED_DOCUMENT` unless it is a spreadsheet. Base64 `content`
-    keeps `extension`, the one its filename gives, and is
-    `DOCUMENT_UNREADABLE` when it does not decode."""
+    `UNSUPPORTED_DOCUMENT` unless it is a spreadsheet."""
     if stored_file is not None:
         kept = await run_in_threadpool(
             uploads.take, account, stored_file.id, stored_file.sha256, SPREADSHEET
         )
         return kept.extension, kept.content
-    if read_drive_file is not None:
-        kept_extension, kept_content = await run_in_threadpool(read_drive_file)
-        if kept_extension not in SPREADSHEET_TYPES:
-            raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
-        return kept_extension, kept_content
-    try:
-        return extension, base64.b64decode(content or "", validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise DocumentError("DOCUMENT_UNREADABLE") from exc
+    if read_drive_file is None:
+        raise DocumentError("STORED_FILE_REQUIRED")
+    kept_extension, kept_content = await run_in_threadpool(read_drive_file)
+    if kept_extension not in SPREADSHEET_TYPES:
+        raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
+    return kept_extension, kept_content
 
 
 async def read_table(

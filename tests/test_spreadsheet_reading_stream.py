@@ -6,10 +6,10 @@ Every workbook is built here with invented figures; a fake AI answers its
 structure. Nothing here reaches Gemini.
 """
 
-import base64
 import json
 
 from app.modules.extraction.contracts import ExtractionFailed
+from tests.stored_files import name_file
 from tests.test_spreadsheet_reading import (  # noqa: F401  (fixtures)
     ANSWER,
     FIFTY_MIB,
@@ -26,16 +26,14 @@ from tests.test_spreadsheet_reading import (  # noqa: F401  (fixtures)
 
 
 def stream(client, content: bytes, *, filename="OE Fiktif.xlsx", role="OE", body=None):
-    return client.post(
-        "/api/spreadsheet-readings/stream",
-        json=body
-        if body is not None
-        else {
-            "filename": filename,
-            "content": base64.b64encode(content).decode("ascii"),
-            "role": role,
-        },
-    )
+    """As the frontend reads it: the workbook stored in parts, then named; or
+    the refusal of the stored upload."""
+    if body is None:
+        named = name_file(client, content, filename=filename)
+        if not isinstance(named, dict):
+            return named
+        body = {"filename": filename, "stored_file": named, "role": role}
+    return client.post("/api/spreadsheet-readings/stream", json=body)
 
 
 def events(response) -> list[tuple[str, dict]]:
@@ -127,14 +125,16 @@ def test_the_stream_needs_a_signed_in_akun(start):
     assert ai.requests == []
 
 
-def test_a_file_over_50_mib_ends_the_stream_with_its_size_error(start):
+def test_a_file_over_50_mib_is_refused_before_any_stream(start):
     client, ai = start(ANSWER)
 
+    # Refused when its stored upload is announced: nothing is sent to read.
     response = stream(client, linked_workbook(RAB_BOOK, FIFTY_MIB + 1))
 
-    assert events(response) == [
-        ("error", {"status": 413, "code": "DOCUMENT_TOO_LARGE"})
-    ]
+    assert (response.status_code, response.json()["error"]["code"]) == (
+        413,
+        "DOCUMENT_TOO_LARGE",
+    )
     assert ai.requests == []
 
 

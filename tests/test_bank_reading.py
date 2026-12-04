@@ -4,7 +4,6 @@ Historis has its workbooks read during the check, so that an old OE of any
 name and shape enters Bank Data OE. A fake AI and an in-memory Drive; every
 file and name is invented and nothing leaves the machine."""
 
-import base64
 import hashlib
 
 import pytest
@@ -16,6 +15,7 @@ from app.modules.drive.contracts import SHEET_MIME, XLS_MIME, XLSM_MIME, XLSX_MI
 from app.modules.extraction.contracts import ExtractionFailed
 from tests.drive_fake import FakeDrive
 from tests.linked_workbook import linked_workbook
+from tests.stored_files import post_workbook, stored_file
 from tests.test_bank_drive import by_name, check, take
 from tests.test_bank_drive import documents as historical_documents
 from tests.test_drive import NamedReader
@@ -106,7 +106,10 @@ def read(client, body: dict):
 def read_file(client, filename: str, content: bytes):
     return read(
         client,
-        {"filename": filename, "content": base64.b64encode(content).decode()},
+        {
+            "filename": filename,
+            "stored_file": stored_file(client, content, filename=filename),
+        },
     )
 
 
@@ -133,13 +136,11 @@ def test_an_uploaded_oe_historis_keeps_the_readers_table_kop_and_labels(first, a
     ai.kinds["Arsip 2019.xlsx"] = "OE"
     table = read_file(first, "Arsip 2019.xlsx", content)
 
-    response = first.post(
+    response = post_workbook(
+        first,
         HISTORICAL,
-        json={
-            "filename": "Arsip 2019.xlsx",
-            "content": base64.b64encode(content).decode(),
-            "sheet": table,
-        },
+        {"filename": "Arsip 2019.xlsx", "sheet": table},
+        content=content,
     )
 
     assert response.status_code == 201, response.text
@@ -165,13 +166,8 @@ def test_an_uploaded_oe_historis_keeps_the_readers_table_kop_and_labels(first, a
         }
     ]
     # Read again, the same contents are "Sudah ada".
-    again = first.post(
-        HISTORICAL,
-        json={
-            "filename": "Salinan.xlsx",
-            "content": base64.b64encode(content).decode(),
-            "sheet": table,
-        },
+    again = post_workbook(
+        first, HISTORICAL, {"filename": "Salinan.xlsx", "sheet": table}, content=content
     )
     assert code(again) == "ALREADY_IN_BANK"
 
@@ -186,13 +182,11 @@ def test_an_oe_historis_of_50_mib_is_uploaded_and_one_over_is_refused(first, ai)
     table = read_file(first, "Arsip Besar.xlsx", big)
 
     def upload(content: bytes):
-        return first.post(
+        return post_workbook(
+            first,
             HISTORICAL,
-            json={
-                "filename": "Arsip Besar.xlsx",
-                "content": base64.b64encode(content).decode(),
-                "sheet": table,
-            },
+            {"filename": "Arsip Besar.xlsx", "sheet": table},
+            content=content,
         )
 
     response = upload(big)
@@ -289,13 +283,8 @@ def test_an_old_oe_in_xls_or_xlsm_is_uploaded_and_taken_as_it_is(first, drive, a
         ("Arsip Makro.xlsm", macro, XLSM_MIME),
     ):
         table = read_file(first, name, content)
-        response = first.post(
-            HISTORICAL,
-            json={
-                "filename": name,
-                "content": base64.b64encode(content).decode(),
-                "sheet": table,
-            },
+        response = post_workbook(
+            first, HISTORICAL, {"filename": name, "sheet": table}, content=content
         )
         assert response.status_code == 201, response.text
         original = first.get(f"{HISTORICAL}/{response.json()['id']}/content")

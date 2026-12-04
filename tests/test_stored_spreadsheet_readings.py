@@ -7,7 +7,6 @@ structure and counts how often it was asked. Nothing here reaches Gemini.
 """
 
 import asyncio
-import base64
 import hashlib
 
 from sqlalchemy import func, select, text
@@ -19,6 +18,7 @@ from app.modules.extraction.infrastructure.tables import SpreadsheetReadingRow
 from app.modules.extraction.selection import build_spreadsheet_reader
 from app.modules.extraction.spreadsheet import SpreadsheetReader
 from app.modules.extraction.spreadsheet.stored import ReadingKey
+from tests.stored_files import post_workbook
 from tests.test_discard_upload import discard
 from tests.test_spreadsheet_documents import upload
 from tests.test_spreadsheet_reading import (  # noqa: F401  (fixtures)
@@ -29,14 +29,30 @@ from tests.test_spreadsheet_reading import (  # noqa: F401  (fixtures)
     FakeAI,
     by_rows,
     parts_of,
-    read,
     row,
     sheet,
     start,
     workbook,
 )
+from tests.test_spreadsheet_reading import read as read_named
 from tests.test_spreadsheet_reading import text as cell
 from tests.test_stored_documents import PROCUREMENT
+
+
+def let_go(client) -> None:
+    """The browser's stored uploads go, as after their unused hours: a
+    TRUNCATE leaves each reading to its own hours as it stands (§22.7). So
+    here only documents, OE Historis and Drive files hold readings."""
+    with client.app.state.database.transaction() as session:
+        session.execute(text("TRUNCATE stored_uploads CASCADE"))
+
+
+def read(client, content: bytes, **options):
+    """Reads `content` as the browser does (stored, then named), then lets
+    the stored upload go."""
+    response = read_named(client, content, **options)
+    let_go(client)
+    return response
 
 
 def another_file(marker: str) -> bytes:
@@ -123,6 +139,7 @@ def oe_of_new_procurement(client, content: bytes) -> dict:
     sheet = read(client, content).json()["sheets"][0]
     response = upload(client, procurement["id"], sheet=sheet, content=content)
     assert response.status_code == 201, response.text
+    let_go(client)
     return response.json()
 
 
@@ -177,7 +194,9 @@ def test_a_kept_reading_is_logged_without_content(start, caplog):
         response = read(client, content, filename="OE Rahasia.xlsx")
 
     assert response.status_code == 200, response.text
-    (line,) = [m for r in caplog.records if "SPREADSHEET" in (m := r.getMessage())]
+    (line,) = [
+        m for r in caplog.records if (m := r.getMessage()).startswith("SPREADSHEET")
+    ]
     assert line.startswith(
         "SPREADSHEET_READ_STORED provider=fake model=fake-structure-1 "
         "reader_version=4 seconds="
@@ -251,15 +270,14 @@ def test_an_oe_historis_deleted_by_hand_takes_its_reading(start, database):
     client, _ = start(ANSWER)
     content = workbook(RAB)
     sheet = read(client, content).json()["sheets"][0]
-    response = client.post(
+    response = post_workbook(
+        client,
         "/api/bank/historical-documents",
-        json={
-            "filename": "OE Historis.xlsx",
-            "content": base64.b64encode(content).decode(),
-            "sheet": sheet,
-        },
+        {"filename": "OE Historis.xlsx", "sheet": sheet},
+        content=content,
     )
     assert response.status_code == 201, response.text
+    let_go(client)
 
     by_hand(
         database,

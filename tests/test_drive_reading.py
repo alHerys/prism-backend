@@ -449,7 +449,10 @@ def test_opening_a_kept_file_needs_the_bytes_the_browser_holds(
         "/api/spreadsheet-readings",
         json={
             "filename": "Data 1.xlsx",
-            "content": "",
+            "stored_file": {
+                "id": file["source_url"].split("/")[-2],
+                "sha256": "0" * 64,
+            },
             "drive_file": {"id": file["source_url"].split("/")[-2], "sha256": "0" * 64},
         },
     )

@@ -2,14 +2,15 @@
 and confirm. Removal and the original file share the document routes
 (`stored_router`).
 
-The upload is one JSON body holding the workbook (.xlsx, .xlsm or .xls,
-base64, kept as it is) and the table read from it, so the file and its
-candidate are stored in one transaction; the backend has no multipart parser.
-The body is bounded before it is decoded. In place of the workbook it may name
-a file PRISM keeps: a Folder Pengadaan file (`drive_file`) or a stored upload
-(`stored_file`, data-contracts §23.5). With a stored upload it may send only
-the `sheet_id` the reading chose: the table is then taken from the reading of
-that file (§22.7), as the reading answered it, and not sent again.
+The upload is one JSON body naming the workbook (.xlsx, .xlsm or .xls, kept
+as it is) and holding the table read from it, so the file and its candidate
+are stored in one transaction. The workbook is a file PRISM keeps: a Folder
+Pengadaan file (`drive_file`) or a stored upload (`stored_file`,
+data-contracts §23.5); a body that still sends it as base64 `content` is
+refused `STORED_FILE_REQUIRED`. The body is bounded before it is parsed. With
+a stored upload it may send only the `sheet_id` the reading chose: the table
+is then taken from the reading of that file (§22.7), as the reading answered
+it, and not sent again.
 """
 
 import json
@@ -35,6 +36,7 @@ from ..application.workbooks import (
     exactly_one,
     names_one_table,
     read_table,
+    refuse_sent_content,
     workbook_file,
 )
 from ..contracts import DocumentError, DocumentRole
@@ -51,7 +53,6 @@ from .stored_router import (
     KeptFileIn,
     SpreadsheetSummaryOut,
     StoredFileIn,
-    base64_limit,
     document_json,
     read_bounded_body,
     spreadsheet_json,
@@ -66,6 +67,8 @@ router = APIRouter(
 
 # The table as JSON: thousands of rows with their cell addresses and styles.
 SHEET_BYTES = 16 * 1024 * 1024
+# A body naming a workbook with its table; the workbook itself is not in it.
+UPLOAD_BODY_BYTES = SHEET_BYTES + 64 * 1024
 SHEET_TOKENS = 4_000_000
 SHEET_DEPTH = 16
 
@@ -86,9 +89,8 @@ class DriveFileIn(KeptFileIn):
 class SpreadsheetUploadIn(BaseModel):
     """`sheet` is the browser's `SpreadsheetSheet` of the chosen table, or
     `sheet_id` names it in the reading of a `stored_file`; exactly one of
-    them. The workbook comes as `content` (base64), as `drive_file` when PRISM
-    already keeps it from a Folder Pengadaan, or as `stored_file`; exactly one
-    of them."""
+    them. The workbook is named as `drive_file` when PRISM already keeps it
+    from a Folder Pengadaan, or as `stored_file`; exactly one of them."""
 
     model_config = ConfigDict(extra="forbid")
     # OE or VENDOR_BID; another role is refused INVALID_DOCUMENT_ROLE.
@@ -98,8 +100,6 @@ class SpreadsheetUploadIn(BaseModel):
     # Ganti OE only: the current OE and the revision the page saw.
     replaces: ReplacesIn | None = None
     filename: Annotated[str, Field(max_length=1024)]
-    # The original .xlsx, .xlsm or .xls, base64.
-    content: str | None = None
     drive_file: DriveFileIn | None = None
     stored_file: StoredFileIn | None = None
     sheet: Sheet | None = None
@@ -119,10 +119,6 @@ def _filename(value: str) -> str:
     return value
 
 
-def _upload_limit(max_upload: int) -> int:
-    return base64_limit(max_upload) + SHEET_BYTES + 64 * 1024
-
-
 def _parse(body: bytes) -> tuple[SpreadsheetUploadIn, dict[str, Any] | None]:
     try:
         inspect_json(body, max_depth=SHEET_DEPTH, max_tokens=SHEET_TOKENS)
@@ -131,6 +127,7 @@ def _parse(body: bytes) -> tuple[SpreadsheetUploadIn, dict[str, Any] | None]:
     try:
         upload = SpreadsheetUploadIn.model_validate_json(body)
     except ValidationError as exc:
+        refuse_sent_content(exc)
         # Shape only: the browser's reading is trusted in stage 1.
         raise DocumentError("INVALID_SHEET") from exc
     # Kept exactly as the browser sent it, once its shape is known to be right.
@@ -152,17 +149,16 @@ async def upload_spreadsheet(
     from it. A second OE needs `replaces`; a newer Rincian Penawaran
     replaces the Vendor's older one."""
     settings = request.app.state.settings
-    body = await read_bounded_body(
-        request, _upload_limit(settings.max_spreadsheet_bytes)
-    )
+    body = await read_bounded_body(request, UPLOAD_BODY_BYTES)
     upload, sheet = await run_in_threadpool(_parse, body)
     if upload.role not in (DocumentRole.OE, DocumentRole.VENDOR_BID):
         raise DocumentError("INVALID_DOCUMENT_ROLE")
     name = _filename(upload.filename)
-    extension, _ = spreadsheet_kind(name)
-    if not exactly_one(
-        upload.content, upload.drive_file, upload.stored_file
-    ) or not names_one_table(upload.sheet, upload.sheet_id, upload.stored_file):
+    # A name that is no workbook is refused before anything is read.
+    spreadsheet_kind(name)
+    if not exactly_one(upload.drive_file, upload.stored_file) or not names_one_table(
+        upload.sheet, upload.sheet_id, upload.stored_file
+    ):
         raise DocumentError("INVALID_SHEET")
     role = DocumentRole(upload.role)
     replaces = upload.replaces
@@ -198,8 +194,6 @@ async def upload_spreadsheet(
     extension, content = await workbook_file(
         request.app.state.stored_uploads,
         account,
-        extension=extension,
-        content=upload.content,
         stored_file=upload.stored_file,
         read_drive_file=None
         if upload.drive_file is None

@@ -3,7 +3,6 @@ against PostgreSQL, with an in-memory Drive (`tests/drive_fake.py`). Every
 file and name is invented; nothing leaves the machine."""
 
 import asyncio
-import base64
 import copy
 import hashlib
 import time
@@ -17,6 +16,7 @@ from app.main import create_app
 from app.modules.drive.contracts import PDF_MIME, SHEET_MIME, XLSX_MIME
 from app.modules.drive.infrastructure.tables import DriveCheckRow
 from tests.drive_fake import FakeDrive
+from tests.stored_files import post_workbook
 from tests.test_bank_data_oe import HISTORICAL, HISTORICAL_SHEET
 from tests.test_drive import NamedReader
 from tests.test_spreadsheet_documents import xlsx
@@ -92,13 +92,11 @@ def by_name(answer):
 
 
 def upload(client, content, filename="OE-Historis.xlsx", sheet=None):
-    response = client.post(
+    response = post_workbook(
+        client,
         HISTORICAL,
-        json={
-            "filename": filename,
-            "content": base64.b64encode(content).decode(),
-            "sheet": sheet or HISTORICAL_SHEET,
-        },
+        {"filename": filename, "sheet": sheet or HISTORICAL_SHEET},
+        content=content,
     )
     assert response.status_code == 201, response.text
     return response.json()

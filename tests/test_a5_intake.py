@@ -12,6 +12,7 @@ from app.modules.extraction.contracts import (
     FormA5Candidate,
     ProviderOutput,
 )
+from tests.stored_files import post_pdf
 from tests.test_local_form_a5_parser import synthetic_pdf
 
 
@@ -52,14 +53,7 @@ class Fake:
 
 
 def post(client, content):
-    return client.post(
-        "/api/form-a5/extractions",
-        content=content,
-        headers={
-            "Content-Type": "application/pdf",
-            "X-Document-Filename": "test.pdf",
-        },
-    )
+    return post_pdf(client, "/api/form-a5/extractions", content, filename="test.pdf")
 
 
 def test_candidate_does_not_create_or_confirm_vendor(tmp_path, session_for):

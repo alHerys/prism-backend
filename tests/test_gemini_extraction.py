@@ -32,6 +32,7 @@ from app.modules.extraction.providers.local import LocalReaderProvider
 from app.modules.extraction.selection import select_provider, select_vendor_finder
 from app.modules.extraction.service import FormA5Extraction
 from app.modules.hea.infrastructure.local_extractor import LocalTextFormA5Extractor
+from tests.stored_files import post_pdf
 from tests.test_form_a5_review import plain
 from tests.test_local_form_a5_parser import synthetic_pdf
 from tests.test_stored_documents import HTTPS, PROCUREMENT, blank_pdf, upload
@@ -811,10 +812,8 @@ def test_drop_area_then_upload_use_one_reading_and_the_review_is_accepted(
     pdf = blank_pdf(marker="gemini")
     with TestClient(app, base_url=HTTPS) as client:
         session_for(client)
-        read = client.post(
-            "/api/form-a5/extractions",
-            content=pdf,
-            headers={"Content-Type": "application/pdf", "X-Document-Filename": "a.pdf"},
+        read = post_pdf(
+            client, "/api/form-a5/extractions", pdf, filename="a.pdf"
         ).json()
         procurement = client.post("/api/procurements", json=PROCUREMENT).json()
         vendor = client.post(

@@ -1,13 +1,13 @@
 """Documents of a Pengadaan: upload a Form A5, list documents, open the original.
 
-Every route needs a session (SessionGuard). The upload body is the raw PDF,
-or a JSON body naming a stored upload of the PDF (`{"stored_file": {id,
-sha256}}`, data-contracts §23.5); its filename travels percent-encoded in
+Every route needs a session (SessionGuard). The upload body is a JSON body
+naming a stored upload of the PDF (`{"stored_file": {id, sha256}}`,
+data-contracts §23.5), never the PDF itself: a raw PDF body is refused `415
+STORED_FILE_REQUIRED`. Its filename travels percent-encoded in
 `X-Document-Filename` and is metadata only.
 """
 
 import logging
-import math
 import uuid
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -234,11 +234,6 @@ def document_json(document: stored.StoredDocument) -> dict:
     }
 
 
-def base64_limit(max_upload: int) -> int:
-    """Characters of a file of `max_upload` bytes once written in base64."""
-    return 4 * math.ceil(max_upload / 3)
-
-
 async def read_bounded_body(request: Request, limit: int) -> bytes:
     """Counts the actual stream; Content-Length only allows an early refusal."""
     length = request.headers.get("content-length")
@@ -295,14 +290,11 @@ def _stored_pdf_schema() -> dict[str, Any]:
     return schema
 
 
-# The request body of a PDF route: the PDF itself, or the stored upload of it.
+# The request body of a PDF route: the stored upload of the PDF.
 PDF_BODY = {
     "requestBody": {
         "required": True,
-        "content": {
-            PDF_MIME: {"schema": {"type": "string", "format": "binary"}},
-            JSON_TYPE: {"schema": _stored_pdf_schema()},
-        },
+        "content": {JSON_TYPE: {"schema": _stored_pdf_schema()}},
     }
 }
 
@@ -318,30 +310,28 @@ async def take_stored_file(
 async def read_checked_pdf(
     request: Request, filename: str, account: Account
 ) -> tuple[str, bytes]:
-    """The filename and the PDF, sent as the body or named as a stored upload,
-    refused when it is not a readable, unlocked PDF within the size limit.
-    Nothing is extracted or stored yet."""
+    """The filename and the PDF named as a stored upload, refused when it is
+    not a readable, unlocked PDF within the size limit. A body that is not
+    JSON (the PDF itself) is refused unread. Nothing is extracted or stored
+    yet."""
+    declared = request.headers.get("content-type", "")
+    if declared.split(";", 1)[0].strip().lower() != JSON_TYPE:
+        raise DocumentError("STORED_FILE_REQUIRED", 415)
     name = decode_filename(filename)
     validator = StructuralContentValidator()
-    declared = request.headers.get("content-type", "")
-    json_body = declared.split(";", 1)[0].strip().lower() == JSON_TYPE
-    extension, _ = validator.describe(name, PDF_MIME if json_body else declared)
+    extension, _ = validator.describe(name, PDF_MIME)
     if extension != "pdf":
         raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
-    limit = request.app.state.settings.max_upload_bytes
-    if json_body:
-        body = await read_bounded_body(request, STORED_PDF_BYTES)
-        try:
-            stored_pdf = StoredPdfIn.model_validate_json(body)
-        except ValidationError as exc:
-            raise DocumentError("INVALID_STORED_FILE") from exc
-        content = (
-            await take_stored_file(request, account, stored_pdf.stored_file, PDF)
-        ).content
-        if len(content) > limit:
-            raise DocumentError("DOCUMENT_TOO_LARGE", 413)
-    else:
-        content = await read_bounded_body(request, limit)
+    body = await read_bounded_body(request, STORED_PDF_BYTES)
+    try:
+        stored_pdf = StoredPdfIn.model_validate_json(body)
+    except ValidationError as exc:
+        raise DocumentError("INVALID_STORED_FILE") from exc
+    content = (
+        await take_stored_file(request, account, stored_pdf.stored_file, PDF)
+    ).content
+    if len(content) > request.app.state.settings.max_upload_bytes:
+        raise DocumentError("DOCUMENT_TOO_LARGE", 413)
     await run_in_threadpool(validator.validate, content, "pdf")
     return name, content
 

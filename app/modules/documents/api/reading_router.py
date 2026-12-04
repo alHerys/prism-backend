@@ -1,7 +1,8 @@
 """Reading an OE or Rincian Penawaran XLSX on the server, without keeping it.
 
-One JSON body: the file (base64, a Folder Pengadaan file PRISM keeps, or a
-stored upload of this Akun, data-contracts §23.5), its name, and where the
+One JSON body: the file named (a Folder Pengadaan file PRISM keeps, or a
+stored upload of this Akun, data-contracts §23.5; never its bytes), its name,
+and where the
 Evaluator put it (`role`). The answer is the reading as a Draft: the document
 kind, the detail table to use first, and every detail table in the `Sheet`
 shape the upload and the review already take. The reading keeps no file of
@@ -31,10 +32,10 @@ from app.modules.drive.application import service as drive
 from app.modules.drive.contracts import exported_name
 from app.modules.extraction.spreadsheet.reader import Progress, SpreadsheetReading
 
-from ..application.workbooks import exactly_one, workbook_file
+from ..application.workbooks import exactly_one, refuse_sent_content, workbook_file
 from ..contracts import DocumentError, DocumentRole
 from .spreadsheet_router import DriveFileIn, _filename
-from .stored_router import StoredFileIn, base64_limit, read_bounded_body
+from .stored_router import StoredFileIn, read_bounded_body
 
 router = APIRouter(tags=["dokumen"])
 
@@ -58,10 +59,9 @@ STREAM_ERRORS: dict[int | str, dict[str, Any]] = {
 class SpreadsheetReadingIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     filename: Annotated[str, Field(max_length=1024)]
-    # The XLSX, base64; or `drive_file`, a file a folder check keeps, or
-    # `stored_file`, a stored upload of this Akun, with the SHA-256 of the
-    # bytes the browser holds. Exactly one of them.
-    content: str | None = None
+    # `drive_file`, a file a folder check keeps, or `stored_file`, a stored
+    # upload of this Akun, with the SHA-256 of the bytes the browser holds.
+    # Exactly one of them; the file itself (`content`) is not taken.
     drive_file: DriveFileIn | None = None
     stored_file: StoredFileIn | None = None
     # Where the Evaluator put the file; null when not known yet.
@@ -74,11 +74,14 @@ class SpreadsheetReadingOut(BaseModel):
     sheets: list[dict[str, Any]]
 
 
+# The body names the file; it never carries it.
+READING_BODY_BYTES = 64 * 1024
+
+
 async def _body(request: Request) -> bytes:
-    """The request body, within the upload limit. Read before a stream starts:
+    """The request body, within its limit. Read before a stream starts:
     once it has, the connection is only listened to for a disconnect."""
-    limit = base64_limit(request.app.state.settings.max_spreadsheet_bytes) + 64 * 1024
-    return await read_bounded_body(request, limit)
+    return await read_bounded_body(request, READING_BODY_BYTES)
 
 
 Body = Annotated[bytes, Depends(_body)]
@@ -160,19 +163,15 @@ async def _read(
     try:
         reading_in = SpreadsheetReadingIn.model_validate_json(body)
     except ValidationError as exc:
+        refuse_sent_content(exc)
         raise DocumentError("INVALID_READING_REQUEST") from exc
-    if not exactly_one(
-        reading_in.content, reading_in.drive_file, reading_in.stored_file
-    ):
+    if not exactly_one(reading_in.drive_file, reading_in.stored_file):
         raise DocumentError("INVALID_READING_REQUEST")
     name = _filename(reading_in.filename)
     drive_file = reading_in.drive_file
     _, content = await workbook_file(
         request.app.state.stored_uploads,
         account,
-        # The reader tells the kind from the name and the bytes.
-        extension="",
-        content=reading_in.content,
         stored_file=reading_in.stored_file,
         read_drive_file=None
         if drive_file is None

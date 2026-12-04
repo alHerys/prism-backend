@@ -3,7 +3,6 @@ PostgreSQL. The browser reads the XLSX; its table arrives with the file and is
 kept as the candidate. The review rules are the frontend's (spreadsheet.ts,
 owner-estimate.ts, offer-spreadsheet.ts); every value here is invented."""
 
-import base64
 import copy
 import functools
 from decimal import Decimal
@@ -16,6 +15,7 @@ from app.core.config import Settings
 from app.main import create_app
 from app.modules.documents.infrastructure.tables import ConfirmedSpreadsheetRow
 from tests.linked_workbook import linked_workbook
+from tests.stored_files import post_workbook
 from tests.test_document_validation import make_xlsx, workbook_parts
 from tests.test_spreadsheet_reading import (
     RAB,
@@ -167,16 +167,19 @@ def owner(first):
 
 
 def upload(client, procurement_id, *, role="OE", sheet=None, content=None, **extra):
+    """As the frontend saves it: the workbook stored in parts, then named."""
     body = {
         "role": role,
         "filename": "OE.xlsx" if role == "OE" else "Penawaran.xlsx",
-        "content": base64.b64encode(
-            content if content is not None else xlsx()
-        ).decode(),
         "sheet": sheet if sheet is not None else SHEET,
         **extra,
     }
-    return client.post(f"/api/procurements/{procurement_id}/spreadsheets", json=body)
+    return post_workbook(
+        client,
+        f"/api/procurements/{procurement_id}/spreadsheets",
+        body,
+        content=content if content is not None else xlsx(),
+    )
 
 
 def path(document, suffix=""):
@@ -564,8 +567,13 @@ def test_removing_a_rincian_penawaran_lets_the_vendor_upload_again(first, owner)
 
 def nothing_stored(client, tmp_path):
     assert documents(client) == []
+    # Stored uploads wait under uploads/ until swept; no document was kept.
     originals = tmp_path / "runtime" / "originals"
-    assert not originals.exists() or not any(originals.rglob("*.*"))
+    assert not any(
+        p
+        for p in originals.rglob("*.*")
+        if "uploads" not in p.relative_to(originals).parts
+    )
 
 
 @pytest.mark.parametrize(
@@ -574,32 +582,24 @@ def nothing_stored(client, tmp_path):
         ({"filename": "OE.csv"}, 415, "UNSUPPORTED_DOCUMENT"),
         ({"filename": "OE.pdf"}, 415, "UNSUPPORTED_DOCUMENT"),
         ({"filename": "../OE.xlsx"}, 422, "INVALID_DOCUMENT_FILENAME"),
-        (
-            {"content": base64.b64encode(blank_pdf()).decode()},
-            415,
-            "DOCUMENT_TYPE_MISMATCH",
-        ),
-        (
-            {"content": base64.b64encode(b"PK\x03\x04broken").decode()},
-            422,
-            "DOCUMENT_UNREADABLE",
-        ),
-        ({"content": "not base64!"}, 422, "DOCUMENT_UNREADABLE"),
-        ({"content": ""}, 422, "EMPTY_DOCUMENT"),
+        ({"content": blank_pdf()}, 415, "DOCUMENT_TYPE_MISMATCH"),
+        ({"content": b"PK\x03\x04broken"}, 422, "DOCUMENT_UNREADABLE"),
         ({"role": "FORM_A5"}, 422, "INVALID_DOCUMENT_ROLE"),
     ],
 )
 def test_a_file_that_is_not_a_safe_xlsx_is_refused(
     first, owner, tmp_path, change, status, expected
 ):
-    body = {
-        "role": "OE",
-        "filename": "OE.xlsx",
-        "content": base64.b64encode(xlsx()).decode(),
-        "sheet": SHEET,
-        **change,
-    }
-    response = first.post(f"/api/procurements/{owner[0]}/spreadsheets", json=body)
+    # Stored as an .xlsx: the route checks the name the save gives.
+    body = {"role": "OE", "filename": "OE.xlsx", "sheet": SHEET, **change}
+    content = body.pop("content", xlsx())
+    response = post_workbook(
+        first,
+        f"/api/procurements/{owner[0]}/spreadsheets",
+        body,
+        content=content,
+        filename="OE.xlsx",
+    )
     assert (response.status_code, code(response)) == (status, expected)
     nothing_stored(first, tmp_path)
 
