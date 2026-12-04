@@ -79,6 +79,10 @@ _COLUMN = re.compile(r"[A-Z]{1,3}")
 # `<row> <kind><level>`, then ` <ROLE>=<cell>` for a figure outside its column.
 _LINE = re.compile(r"([0-9]{1,7}) ([A-Z])([0-9]{1,3})((?: [A-Z_]+=[^ =]+)*)")
 _LETTERS = {kind: letter for letter, kind in LINE_KINDS.items()}
+# A deeper row's number written in a description column, as the browser's
+# reader knew it: roman (I-X), one capital letter, or a dotted number. Words
+# such as "CV" or "mm" and plain counts stay description.
+_NUMBER_IN_DESCRIPTION = re.compile(r"[IVX]+|[A-Z]|[0-9]+(?:\.[0-9]+)+")
 # Rows that other rows can hang under.
 PARENT_KINDS = ("GROUP", "ITEM")
 # Roles of several columns by design: the numbering and the description move
@@ -372,7 +376,7 @@ class _Table:
             ),
             None,
         )
-        label_text = _text_of(label) if label is not None else None
+        position = "NO"
         if "DESCRIPTION" in overrides:
             described = [overrides["DESCRIPTION"]]
         else:
@@ -382,6 +386,25 @@ class _Table:
                 if (address := f"{column_name(column)}{number}") in self.cells
             ]
         texts = [(cell, _text_of(cell)) for cell in described]
+        if label is None:
+            # One column describes shallow rows and numbers deeper ones, and the
+            # AI gave it to the description: a first description cell that is
+            # only a number or "-", with more description after it, is the
+            # row's number or bullet.
+            shown = [
+                (cell, text)
+                for cell, text in texts
+                if text or cell.status in (ValueStatus.MISSING_CACHE, ValueStatus.ERROR)
+            ]
+            first = shown[0][1] if shown else None
+            if (
+                len(shown) > 1
+                and first
+                and (first == "-" or _NUMBER_IN_DESCRIPTION.fullmatch(first))
+            ):
+                label, position = shown[0][0], "CHILD"
+                texts = [(cell, text) for cell, text in texts if cell is not label]
+        label_text = _text_of(label) if label is not None else None
         out["description"] = " ".join(text for _, text in texts if text)[:20_000]
         out["descriptionCells"] = [
             cell.coordinate
@@ -398,7 +421,7 @@ class _Table:
             and label_text != out["description"].strip()
         ):
             out["number"] = label_text[:100]
-            out["numberSource"] = {"cell": label.coordinate, "position": "NO"}
+            out["numberSource"] = {"cell": label.coordinate, "position": position}
         out["descriptionUnavailable"] = any(
             cell.status in (ValueStatus.MISSING_CACHE, ValueStatus.ERROR)
             for cell in described

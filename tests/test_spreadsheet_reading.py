@@ -1032,6 +1032,125 @@ def test_a_title_merged_over_the_number_column_is_no_number(start):
     )
 
 
+def test_a_number_in_the_first_description_column_of_a_deeper_row_is_its_number(
+    start,
+):
+    # One column holds the description of shallow rows and the number of deeper
+    # ones; the AI may give it the DESCRIPTION role. The number stays a number,
+    # as it does when the same column is given the NUMBER role.
+    answer = copy.deepcopy(ANSWER)
+    answer["tables"][0]["columns"] = [
+        {"column": "A", "role": "NUMBER"},
+        {"column": "B", "role": "DESCRIPTION"},
+        {"column": "C", "role": "DESCRIPTION"},
+        {"column": "D", "role": "AMOUNT_COMBINED"},
+    ]
+    answer["tables"][0]["header_rows"] = [1]
+    answer["tables"][0]["rows"] = "2 G0\n3 G1\n4 G2\n5 I3\n6 I3"
+    client, _ = start(answer)
+    content = workbook(
+        sheet(
+            "RAB",
+            row(1, text("A1", "No"), text("B1", "Uraian"), text("D1", "Jumlah")),
+            row(2, text("A2", "I"), text("B2", "PEKERJAAN SIPIL")),
+            row(3, text("A3", "1.1"), text("B3", "Pekerjaan Gudang")),
+            row(4, text("B4", "1.1.1"), text("C4", "Pekerjaan Pondasi")),
+            row(5, text("B5", "1.1.1.1"), text("C5", "Galian"), number("D5", "100")),
+            row(6, text("B6", "1.1.1.2"), text("C6", "Urugan"), number("D6", "200")),
+        )
+    )
+
+    rows = rows_of(read(client, content))
+
+    assert {
+        n: (r["number"], r.get("numberSource"), r["description"], r["descriptionCells"])
+        for n, r in rows.items()
+    } == {
+        2: ("I", {"cell": "A2", "position": "NO"}, "PEKERJAAN SIPIL", ["B2"]),
+        3: ("1.1", {"cell": "A3", "position": "NO"}, "Pekerjaan Gudang", ["B3"]),
+        4: ("1.1.1", {"cell": "B4", "position": "CHILD"}, "Pekerjaan Pondasi", ["C4"]),
+        5: ("1.1.1.1", {"cell": "B5", "position": "CHILD"}, "Galian", ["C5"]),
+        6: ("1.1.1.2", {"cell": "B6", "position": "CHILD"}, "Urugan", ["C6"]),
+    }
+
+
+@pytest.mark.parametrize(
+    "first,rest,description",
+    [
+        # Words that read like roman numerals are words.
+        ("CV", "Contoh Jaya", "CV Contoh Jaya"),
+        ("mm", "Pipa baja", "mm Pipa baja"),
+        # A plain count is no number of the tree.
+        ("2", "unit pompa", "2 unit pompa"),
+        # A number with no more description is the description.
+        ("1.2", None, "1.2"),
+    ],
+    ids=["upper-case word", "lower-case unit", "plain count", "number alone"],
+)
+def test_text_that_is_no_deeper_number_stays_in_the_description(
+    start, first, rest, description
+):
+    answer = copy.deepcopy(ANSWER)
+    answer["tables"][0]["columns"] = [
+        {"column": "A", "role": "NUMBER"},
+        {"column": "B", "role": "DESCRIPTION"},
+        {"column": "C", "role": "DESCRIPTION"},
+        {"column": "D", "role": "AMOUNT_COMBINED"},
+    ]
+    answer["tables"][0]["header_rows"] = [1]
+    answer["tables"][0]["rows"] = "2 G0\n3 I1"
+    client, _ = start(answer)
+    cells = [text("B3", first), number("D3", "100")]
+    if rest is not None:
+        cells.insert(1, text("C3", rest))
+    content = workbook(
+        sheet(
+            "RAB",
+            row(1, text("A1", "No"), text("B1", "Uraian"), text("D1", "Jumlah")),
+            row(2, text("A2", "I"), text("B2", "PERSIAPAN")),
+            row(3, *cells),
+        )
+    )
+
+    line = rows_of(read(client, content))[3]
+
+    assert (line["number"], line["description"]) == ("", description)
+    assert "numberSource" not in line and "bullet" not in line
+
+
+def test_a_dash_in_the_first_description_column_is_a_bullet(start):
+    # The column that describes shallow rows marks the Keterangan under an
+    # Item with "-"; the AI gave it to the description.
+    answer = copy.deepcopy(ANSWER)
+    answer["tables"][0]["columns"] = [
+        {"column": "A", "role": "NUMBER"},
+        {"column": "B", "role": "DESCRIPTION"},
+        {"column": "C", "role": "DESCRIPTION"},
+        {"column": "D", "role": "AMOUNT_COMBINED"},
+    ]
+    answer["tables"][0]["header_rows"] = [1]
+    answer["tables"][0]["rows"] = "2 G0\n3 I1\n4 D2"
+    client, _ = start(answer)
+    content = workbook(
+        sheet(
+            "RAB",
+            row(1, text("A1", "No"), text("B1", "Uraian"), text("D1", "Jumlah")),
+            row(2, text("A2", "I"), text("B2", "PERSIAPAN")),
+            row(3, text("A3", "1.1"), text("B3", "Manajemen"), number("D3", "100")),
+            row(4, text("B4", "-"), text("C4", "Tenaga ahli")),
+        )
+    )
+
+    line = rows_of(read(client, content))[4]
+
+    assert (line["number"], line.get("bullet"), line["description"]) == (
+        "",
+        {"value": "-", "cell": "B4"},
+        "Tenaga ahli",
+    )
+    assert line["descriptionCells"] == ["C4"] and "numberSource" not in line
+
+
 def test_a_figure_role_given_to_two_columns_is_read_from_the_left_one(start):
     answer = copy.deepcopy(ANSWER)
     # Volume in C and again in I: the reading goes on with C, and labels the
