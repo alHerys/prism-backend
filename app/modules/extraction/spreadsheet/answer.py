@@ -239,7 +239,9 @@ def _text(cell: WorkbookCell | None, address: str) -> dict[str, Any]:
     return {"state": "VALUE", "value": text[:1000], "cell": address}
 
 
-def _columns(raw: Any, filled: set[int]) -> dict[str, list[int]]:
+def _columns(
+    raw: Any, filled: set[int]
+) -> tuple[dict[str, list[int]], tuple[int, ...]]:
     """Role → its columns, left to right. NUMBER and DESCRIPTION may have
     several (`SPREAD_ROLES`); another role given to several columns is read
     from the leftmost, and a row where another one says otherwise is labelled
@@ -248,9 +250,17 @@ def _columns(raw: Any, filled: set[int]) -> dict[str, list[int]]:
     column that hold something): a heading merged over the description
     columns also covers the deeper ones a shallow table never writes in, so
     the same columns can describe every table of a workbook. Such a column
-    adds nothing and is left out."""
+    adds nothing and is left out.
+
+    Also the columns given no role whose text is description too: a
+    specification under an Item goes on to the right of the description
+    columns, in columns only its own rows write in, which the AI may leave
+    out. They run from the first description column up to the first column
+    with a role (IGNORE too) after the last one; past the last column with a
+    role there are none."""
     _require(isinstance(raw, list), "COLUMNS")
     roles: dict[str, list[int]] = {}
+    ignored: set[int] = set()
     seen: set[int] = set()
     for entry in raw:
         entry = _fields(entry, ("column", "role"), "COLUMNS")
@@ -261,6 +271,7 @@ def _columns(raw: Any, filled: set[int]) -> dict[str, list[int]]:
         seen.add(column)
         _require(role in COLUMN_ROLES, "COLUMN_ROLE")
         if role == "IGNORE":
+            ignored.add(column)
             continue
         if column not in filled:
             inside = min(filled) < column < max(filled)
@@ -270,7 +281,11 @@ def _columns(raw: Any, filled: set[int]) -> dict[str, list[int]]:
     _require("DESCRIPTION" in roles, "NO_DESCRIPTION_COLUMN")
     for columns in roles.values():
         columns.sort()
-    return roles
+    described = roles["DESCRIPTION"]
+    named = ignored.union(*roles.values())
+    stop = min((c for c in named if c > described[-1]), default=described[-1])
+    unroled = tuple(c for c in range(described[0] + 1, stop) if c not in named)
+    return roles, unroled
 
 
 def _overrides(
@@ -293,9 +308,16 @@ def _overrides(
 class _Table:
     """One detail table: the sheet's cells and the roles of its columns."""
 
-    def __init__(self, sheet: WorkbookSheet, roles: dict[str, list[int]]):
+    def __init__(
+        self,
+        sheet: WorkbookSheet,
+        roles: dict[str, list[int]],
+        unroled: tuple[int, ...],
+    ):
         self.sheet = sheet
         self.roles = roles
+        # Columns without a role whose text, not a number, is description too.
+        self.unroled = unroled
         self.cells = {cell.coordinate: cell for cell in sheet.cells}
         self.split = any(role in roles for role in SPLIT_ROLES)
         # Role → its columns after the leftmost, for a role given to several.
@@ -381,9 +403,13 @@ class _Table:
             described = [overrides["DESCRIPTION"]]
         else:
             described = [
-                self.cells[address]
-                for column in self.roles["DESCRIPTION"]
-                if (address := f"{column_name(column)}{number}") in self.cells
+                cell
+                for column in sorted((*self.roles["DESCRIPTION"], *self.unroled))
+                if (cell := self.cells.get(f"{column_name(column)}{number}"))
+                and (
+                    column not in self.unroled
+                    or (_text_of(cell) is not None and not _figure_like(cell))
+                )
             ]
         texts = [(cell, _text_of(cell)) for cell in described]
         if label is None:
@@ -472,7 +498,7 @@ def _table(
         and all(_integer(r) and r in filled for r in headers),
         "HEADER_ROW",
     )
-    view = _Table(sheet, _columns(table["columns"], {c.column for c in sheet.cells}))
+    view = _Table(sheet, *_columns(table["columns"], {c.column for c in sheet.cells}))
     kept: dict[int, Line] = {}
     for line in read_lines(table["rows"]):
         _require(line.row in filled, "ROW_NOT_IN_SHEET")

@@ -379,7 +379,9 @@ after repair rounds `repairs=<rounds> failed_checks=<before>><after>`; and on fa
 why: the AI's failure code, the check its answer failed (such as `code=INVALID_ANSWER
 reason=UNKNOWN_SHEET`), or `code=DEADLINE`. A description column inside the sheet that
 holds nothing there, as under a heading merged over the description columns, is left
-out.
+out. Text (not a number) in a column given no role, from the first description column
+up to the first column with a role after the last one, is description too: a
+specification under an Item goes on there (`Type` `:` `Konvensional`).
 
 Gemini's answer (structure and cell addresses, no figure) is kept in
 `spreadsheet_readings` by the file's SHA-256, the spreadsheet model with its thinking

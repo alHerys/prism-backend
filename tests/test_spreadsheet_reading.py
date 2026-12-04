@@ -1151,6 +1151,87 @@ def test_a_dash_in_the_first_description_column_is_a_bullet(start):
     assert line["descriptionCells"] == ["C4"] and "numberSource" not in line
 
 
+def test_text_right_of_the_description_columns_is_description(start):
+    # The specification under an Item goes on in columns only its own rows
+    # write in, and the AI gave them no role. Their text is the description;
+    # a number there is not, also one written as text, and neither is a
+    # column the AI ignored. The
+    # Keterangan sit above the last Item, inside the table.
+    answer = copy.deepcopy(ANSWER)
+    answer["tables"][0]["columns"] = [
+        {"column": "A", "role": "NUMBER"},
+        {"column": "B", "role": "DESCRIPTION"},
+        {"column": "C", "role": "DESCRIPTION"},
+        {"column": "F", "role": "IGNORE"},
+        {"column": "G", "role": "AMOUNT_COMBINED"},
+    ]
+    answer["tables"][0]["header_rows"] = [1]
+    answer["tables"][0]["rows"] = "2 G0\n3 I1\n4 N2\n5 N2\n6 N2\n7 I1"
+    client, _ = start(answer)
+    content = workbook(
+        sheet(
+            "RAB",
+            row(1, text("A1", "No"), text("B1", "Uraian"), text("G1", "Jumlah")),
+            row(2, text("A2", "B"), text("B2", "PENANGKAL PETIR")),
+            row(
+                3, text("A3", "1.1"), text("B3", "Penangkal Petir"), number("G3", "100")
+            ),
+            row(
+                4,
+                text("C4", "Type"),
+                text("D4", ":"),
+                text("E4", "Konvensional"),
+                text("F4", "catatan"),
+            ),
+            row(5, text("E5", "Pipa galvanis 3/4")),
+            row(6, text("C6", "Tebal"), number("D6", "0.1"), text("E6", "1.000")),
+            row(7, text("A7", "1.2"), text("B7", "Sertifikasi"), number("G7", "50")),
+        )
+    )
+
+    rows = rows_of(read(client, content))
+
+    assert {
+        n: (rows[n]["description"], rows[n]["descriptionCells"]) for n in (4, 5, 6)
+    } == {
+        4: ("Type : Konvensional", ["C4", "D4", "E4"]),
+        5: ("Pipa galvanis 3/4", ["E5"]),
+        6: ("Tebal", ["C6"]),
+    }
+    assert not any(rows[n]["descriptionUnavailable"] for n in (4, 5, 6))
+
+
+def test_text_past_the_last_column_with_a_role_is_no_description(start):
+    # With no column given a role to its right, the description columns end
+    # where the AI said.
+    answer = copy.deepcopy(ANSWER)
+    answer["tables"][0]["columns"] = [
+        {"column": "A", "role": "NUMBER"},
+        {"column": "B", "role": "AMOUNT_COMBINED"},
+        {"column": "C", "role": "DESCRIPTION"},
+    ]
+    answer["tables"][0]["header_rows"] = [1]
+    answer["tables"][0]["rows"] = "2 I0"
+    client, _ = start(answer)
+    content = workbook(
+        sheet(
+            "RAB",
+            row(1, text("A1", "No"), text("B1", "Jumlah"), text("C1", "Uraian")),
+            row(
+                2,
+                text("A2", "1"),
+                number("B2", "100"),
+                text("C2", "Galian"),
+                text("D2", "dibayar termin"),
+            ),
+        )
+    )
+
+    line = rows_of(read(client, content))[2]
+
+    assert (line["description"], line["descriptionCells"]) == ("Galian", ["C2"])
+
+
 def test_a_figure_role_given_to_two_columns_is_read_from_the_left_one(start):
     answer = copy.deepcopy(ANSWER)
     # Volume in C and again in I: the reading goes on with C, and labels the
