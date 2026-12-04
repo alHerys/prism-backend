@@ -2,9 +2,11 @@
 
 A reading is document data: it goes with the last document, OE Historis or
 downloaded Drive file that holds the same file, by the triggers of migration
-0013, whatever deletes them (a TRUNCATE included). A reading no such file
-holds is deleted after `PRISM_SPREADSHEET_UNLINKED_READING_HOURS`
-(`readings.StoredReadings.sweep`).
+0013, whatever deletes them (a TRUNCATE included). A whole stored upload holds
+it too; the last one deleted sets its `created_at` to then (migration 0017),
+so it is kept for the hours below once more, should the file be sent again. A
+reading no such file holds is deleted after
+`PRISM_SPREADSHEET_UNLINKED_READING_HOURS` (`readings.StoredReadings.sweep`).
 """
 
 from datetime import datetime
@@ -33,6 +35,7 @@ class SpreadsheetReadingRow(Base):
     model: Mapped[str] = mapped_column(String(200), primary_key=True)
     reader_version: Mapped[int] = mapped_column(Integer, primary_key=True)
     answer: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    # When kept, or when the last stored upload holding it was deleted.
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.clock_timestamp()
     )

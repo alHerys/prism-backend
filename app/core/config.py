@@ -79,6 +79,9 @@ class Settings(BaseSettings):
     # A PDF; a spreadsheet (.xlsx, .xlsm, .xls) has its own, larger limit.
     max_upload_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
     max_spreadsheet_bytes: int = Field(default=50 * 1024 * 1024, gt=0)
+    # A file sent in parts is kept until no step has named it for this long;
+    # the parts of one never finished go after as long since the last part.
+    stored_upload_unused_hours: float = Field(default=24, gt=0)
 
     # SQLAlchemy URL, e.g. postgresql+psycopg://user:password@host:5432/prism.
     # Kept secret because it carries the database password.

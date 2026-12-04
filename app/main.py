@@ -33,8 +33,10 @@ from app.modules.documents.api.reading_router import router as reading_router
 from app.modules.documents.api.router import router as documents_router
 from app.modules.documents.api.spreadsheet_router import router as spreadsheet_router
 from app.modules.documents.api.stored_router import router as stored_documents_router
+from app.modules.documents.api.upload_router import router as upload_router
 from app.modules.documents.application.ports import OriginalFiles
 from app.modules.documents.application.service import DocumentService
+from app.modules.documents.application.uploads import StoredUploads
 from app.modules.documents.contracts import DocumentError
 from app.modules.documents.infrastructure.memory import InMemoryDocumentRepository
 from app.modules.documents.infrastructure.original_files import build_original_files
@@ -120,7 +122,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application):
         try:
-            async with application.state.spreadsheet_readings.sweeping():
+            async with (
+                application.state.stored_uploads.sweeping(),
+                application.state.spreadsheet_readings.sweeping(),
+            ):
                 yield
         finally:
             await application.state.drive_checks.stop()
@@ -167,6 +172,14 @@ def create_app(
     application.state.original_files = original_files or build_original_files(settings)
     application.state.form_a5_extraction = build_extraction(
         settings, local_reader, form_a5_provider
+    )
+    # Files sent in parts, kept until a step names them (data-contracts §23).
+    application.state.stored_uploads = StoredUploads(
+        application.state.database,
+        application.state.original_files,
+        unused_hours=settings.stored_upload_unused_hours,
+        spreadsheet_bytes=settings.max_spreadsheet_bytes,
+        pdf_bytes=settings.max_upload_bytes,
     )
     # OE and Rincian Penawaran read on the server; Gemini unless one is given.
     application.state.spreadsheet_readings = StoredReadings(
@@ -323,6 +336,7 @@ def create_app(
     application.include_router(stored_documents_router, prefix=API_PREFIX)
     application.include_router(spreadsheet_router, prefix=API_PREFIX)
     application.include_router(reading_router, prefix=API_PREFIX)
+    application.include_router(upload_router, prefix=API_PREFIX)
     application.include_router(stored_hea_router, prefix=API_PREFIX)
     application.include_router(drive_router, prefix=API_PREFIX)
     application.include_router(stored_price_router, prefix=API_PREFIX)

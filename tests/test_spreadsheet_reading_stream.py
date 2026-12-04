@@ -136,3 +136,18 @@ def test_a_file_over_50_mib_ends_the_stream_with_its_size_error(start):
         ("error", {"status": 413, "code": "DOCUMENT_TOO_LARGE"})
     ]
     assert ai.requests == []
+
+
+def test_the_stream_declares_only_its_size_refusal_as_json(start):
+    client, _ = start(ANSWER)
+
+    operation = client.app.openapi()["paths"]["/api/spreadsheet-readings/stream"][
+        "post"
+    ]
+
+    # Every other failure is an `error` event inside the stream (§22.9).
+    refusals = {code for code in operation["responses"] if code.startswith("4")}
+    assert refusals == {"413"}
+    assert operation["responses"]["413"]["content"]["application/json"]["schema"][
+        "$ref"
+    ].endswith("/ErrorResponse")

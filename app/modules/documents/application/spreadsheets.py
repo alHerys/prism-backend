@@ -108,42 +108,76 @@ def _review_of(db: Session, document_id: uuid.UUID, *, lock=False):
     return row
 
 
+def check_upload(
+    db: Session,
+    procurement_id: uuid.UUID,
+    role: DocumentRole,
+    vendor_id: uuid.UUID | None,
+    replaces: uuid.UUID | None,
+    replaces_revision: int | None,
+) -> None:
+    """The refusals of `upload` that need no file: an unknown Pengadaan or
+    Vendor, a second OE without `replaces`, a stale `replaces`. A save that
+    reads its file first runs them before the reading, in a short
+    transaction; `upload` runs them again."""
+    _place(db, procurement_id, role, vendor_id, replaces, replaces_revision)
+
+
+def _place(
+    db: Session,
+    procurement_id: uuid.UUID,
+    role: DocumentRole,
+    vendor_id: uuid.UUID | None,
+    replaces: uuid.UUID | None,
+    replaces_revision: int | None,
+) -> tuple[DocumentRow | None, uuid.UUID | None]:
+    """The document a new upload supersedes, and its Vendor's id."""
+    if role not in SPREADSHEET_ROLES:
+        raise DocumentError("INVALID_DOCUMENT_ROLE")
+    # The Pengadaan first, as every command that may go on to its documents.
+    procurement.require_procurement(db, procurement_id, lock=True)
+    if role == DocumentRole.OE:
+        if vendor_id is not None:
+            raise DocumentError("INVALID_DOCUMENT_ROLE")
+        current = _current_of(
+            db,
+            DocumentRow.procurement_id == procurement_id,
+            DocumentRow.role == DocumentRole.OE,
+        )
+        if current is not None and replaces is None:
+            raise DocumentError("OWNER_ESTIMATE_EXISTS", 409)
+        if replaces is not None and (
+            current is None
+            or current.id != replaces
+            or _review_of(db, current.id).revision != replaces_revision
+        ):
+            # The page chose to replace an OE that has changed since.
+            raise DocumentError(STALE_REVISION, 409)
+        return current, None
+    if vendor_id is None or replaces is not None:
+        raise DocumentError("INVALID_DOCUMENT_ROLE")
+    vendor_id = procurement.lock_vendor(db, procurement_id, vendor_id).id
+    # A newer Rincian Penawaran of the Vendor replaces the older one.
+    current = _current_of(
+        db,
+        DocumentRow.vendor_id == vendor_id,
+        DocumentRow.role == DocumentRole.VENDOR_BID,
+    )
+    return current, vendor_id
+
+
 def upload(
     db: Session, account: Account, files: OriginalFiles, new: NewSpreadsheet
 ) -> uuid.UUID:
     """Stores the file, its table and a review at revision 1; returns the id."""
-    if new.role not in SPREADSHEET_ROLES:
-        raise DocumentError("INVALID_DOCUMENT_ROLE")
-    # The Pengadaan first, as every command that may go on to its documents.
-    procurement.require_procurement(db, new.procurement_id, lock=True)
-    if new.role == DocumentRole.OE:
-        if new.vendor_id is not None:
-            raise DocumentError("INVALID_DOCUMENT_ROLE")
-        current = _current_of(
-            db,
-            DocumentRow.procurement_id == new.procurement_id,
-            DocumentRow.role == DocumentRole.OE,
-        )
-        if current is not None and new.replaces is None:
-            raise DocumentError("OWNER_ESTIMATE_EXISTS", 409)
-        if new.replaces is not None and (
-            current is None
-            or current.id != new.replaces
-            or _review_of(db, current.id).revision != new.replaces_revision
-        ):
-            # The page chose to replace an OE that has changed since.
-            raise DocumentError(STALE_REVISION, 409)
-        vendor_id = None
-    else:
-        if new.vendor_id is None or new.replaces is not None:
-            raise DocumentError("INVALID_DOCUMENT_ROLE")
-        vendor_id = procurement.lock_vendor(db, new.procurement_id, new.vendor_id).id
-        # A newer Rincian Penawaran of the Vendor replaces the older one.
-        current = _current_of(
-            db,
-            DocumentRow.vendor_id == vendor_id,
-            DocumentRow.role == DocumentRole.VENDOR_BID,
-        )
+    current, vendor_id = _place(
+        db,
+        new.procurement_id,
+        new.role,
+        new.vendor_id,
+        new.replaces,
+        new.replaces_revision,
+    )
 
     document_id = uuid.uuid4()
     key = original_key(document_id, new.extension)

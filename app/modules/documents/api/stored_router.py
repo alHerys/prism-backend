@@ -1,8 +1,9 @@
 """Documents of a Pengadaan: upload a Form A5, list documents, open the original.
 
-Every route needs a session (SessionGuard). The upload body is the raw PDF;
-its filename travels percent-encoded in `X-Document-Filename` and is metadata
-only.
+Every route needs a session (SessionGuard). The upload body is the raw PDF,
+or a JSON body naming a stored upload of the PDF (`{"stored_file": {id,
+sha256}}`, data-contracts §23.5); its filename travels percent-encoded in
+`X-Document-Filename` and is metadata only.
 """
 
 import logging
@@ -12,12 +13,13 @@ from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Header, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from app.core.database import SessionDep
 from app.core.errors import ErrorResponse
 from app.modules.accounts.api.guard import CurrentAccount
+from app.modules.accounts.application.models import Account
 from app.modules.drive.application import service as drive
 from app.modules.extraction.service import FormA5Extraction
 from app.modules.hea.application import stored as hea
@@ -26,6 +28,7 @@ from ..application import review as review_service
 from ..application import spreadsheets, stored
 from ..application.discard import discard_upload
 from ..application.ports import OriginalFiles, StorageUnavailable
+from ..application.uploads import PDF, StoredFile, StoredUploads, UploadKind
 from ..contracts import DocumentError, DocumentRole
 from ..infrastructure.validation import (
     PDF_MIME,
@@ -255,17 +258,90 @@ async def read_bounded_body(request: Request, limit: int) -> bytes:
     return bytes(content)
 
 
-async def read_checked_pdf(request: Request, filename: str) -> tuple[str, bytes]:
-    """The filename and the PDF, refused when it is not a readable, unlocked PDF
-    within the size limit. Nothing is extracted or stored yet."""
+class KeptFileIn(BaseModel):
+    """A file PRISM keeps, by its id, and the SHA-256 of the bytes the browser
+    holds."""
+
+    model_config = ConfigDict(extra="forbid")
+    id: uuid.UUID
+    sha256: Annotated[str, Field(pattern=r"^[0-9a-fA-F]{64}$")]
+
+
+class StoredFileIn(KeptFileIn):
+    """A stored upload of this Akun (data-contracts §23), and the SHA-256 of
+    the bytes the browser holds; named as a `drive_file` is."""
+
+
+class StoredPdfIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    stored_file: StoredFileIn
+
+
+# The JSON body that names a stored PDF; it carries no file.
+STORED_PDF_BYTES = 4 * 1024
+JSON_TYPE = "application/json"
+
+
+def _stored_pdf_schema() -> dict[str, Any]:
+    """`StoredPdfIn` as JSON Schema, its nested model inlined: the body schema
+    of `openapi_extra` is not resolved against the components."""
+    schema = StoredPdfIn.model_json_schema()
+    definitions = schema.pop("$defs", {})
+    properties = schema["properties"]
+    for name, value in properties.items():
+        ref = value.get("$ref", "")
+        if ref.startswith("#/$defs/"):
+            properties[name] = definitions[ref.removeprefix("#/$defs/")]
+    return schema
+
+
+# The request body of a PDF route: the PDF itself, or the stored upload of it.
+PDF_BODY = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            PDF_MIME: {"schema": {"type": "string", "format": "binary"}},
+            JSON_TYPE: {"schema": _stored_pdf_schema()},
+        },
+    }
+}
+
+
+async def take_stored_file(
+    request: Request, account: Account, named: KeptFileIn, kind: UploadKind
+) -> StoredFile:
+    """The file of a stored upload this Akun named (data-contracts §23.5)."""
+    uploads: StoredUploads = request.app.state.stored_uploads
+    return await run_in_threadpool(uploads.take, account, named.id, named.sha256, kind)
+
+
+async def read_checked_pdf(
+    request: Request, filename: str, account: Account
+) -> tuple[str, bytes]:
+    """The filename and the PDF, sent as the body or named as a stored upload,
+    refused when it is not a readable, unlocked PDF within the size limit.
+    Nothing is extracted or stored yet."""
     name = decode_filename(filename)
     validator = StructuralContentValidator()
-    extension, _ = validator.describe(name, request.headers.get("content-type", ""))
+    declared = request.headers.get("content-type", "")
+    json_body = declared.split(";", 1)[0].strip().lower() == JSON_TYPE
+    extension, _ = validator.describe(name, PDF_MIME if json_body else declared)
     if extension != "pdf":
         raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
-    content = await read_bounded_body(
-        request, request.app.state.settings.max_upload_bytes
-    )
+    limit = request.app.state.settings.max_upload_bytes
+    if json_body:
+        body = await read_bounded_body(request, STORED_PDF_BYTES)
+        try:
+            stored_pdf = StoredPdfIn.model_validate_json(body)
+        except ValidationError as exc:
+            raise DocumentError("INVALID_STORED_FILE") from exc
+        content = (
+            await take_stored_file(request, account, stored_pdf.stored_file, PDF)
+        ).content
+        if len(content) > limit:
+            raise DocumentError("DOCUMENT_TOO_LARGE", 413)
+    else:
+        content = await read_bounded_body(request, limit)
     await run_in_threadpool(validator.validate, content, "pdf")
     return name, content
 
@@ -274,12 +350,7 @@ async def read_checked_pdf(request: Request, filename: str) -> tuple[str, bytes]
     "/procurements/{procurement_id}/documents",
     status_code=201,
     response_model=DocumentOut,
-    openapi_extra={
-        "requestBody": {
-            "required": True,
-            "content": {PDF_MIME: {"schema": {"type": "string", "format": "binary"}}},
-        }
-    },
+    openapi_extra=PDF_BODY,
 )
 async def upload_document(
     procurement_id: uuid.UUID,
@@ -293,7 +364,7 @@ async def upload_document(
 ) -> dict:
     if role != DocumentRole.FORM_A5 or vendor_id is None:
         raise DocumentError("INVALID_DOCUMENT_ROLE")
-    name, content = await read_checked_pdf(request, filename)
+    name, content = await read_checked_pdf(request, filename, account)
     # Runs before the database is touched, so no connection waits on a reader.
     extraction: FormA5Extraction = request.app.state.form_a5_extraction
     result = await extraction.run(content)

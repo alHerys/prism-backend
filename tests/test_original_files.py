@@ -16,6 +16,8 @@ from app.modules.documents.infrastructure.original_files import (
     S3OriginalFiles,
     build_original_files,
     original_key,
+    upload_key,
+    upload_part_key,
 )
 
 DOCUMENT = uuid.UUID("0b8f6c1e-4b8a-4c55-9a3e-2f8b7f2f1a10")
@@ -26,6 +28,16 @@ def test_keys_are_generated_from_the_document_id():
     assert KEY == f"documents/{DOCUMENT}/original.pdf"
     with pytest.raises(ValueError):
         original_key(DOCUMENT, "exe")
+
+
+def test_stored_uploads_have_keys_for_their_file_and_parts():
+    assert upload_key(DOCUMENT, "xlsm") == f"uploads/{DOCUMENT}/original.xlsm"
+    assert upload_part_key(DOCUMENT, 200) == f"uploads/{DOCUMENT}/part-200"
+    for wrong in (0, 100_000):
+        with pytest.raises(ValueError):
+            upload_part_key(DOCUMENT, wrong)
+    with pytest.raises(ValueError):
+        upload_key(DOCUMENT, "csv")
 
 
 def test_a_local_file_is_kept_across_instances(tmp_path):

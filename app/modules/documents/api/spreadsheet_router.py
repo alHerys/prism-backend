@@ -5,14 +5,17 @@ and confirm. Removal and the original file share the document routes
 The upload is one JSON body holding the workbook (.xlsx, .xlsm or .xls,
 base64, kept as it is) and the table read from it, so the file and its
 candidate are stored in one transaction; the backend has no multipart parser.
-The body is bounded before it is decoded.
+The body is bounded before it is decoded. In place of the workbook it may name
+a file PRISM keeps: a Folder Pengadaan file (`drive_file`) or a stored upload
+(`stored_file`, data-contracts §23.5). With a stored upload it may send only
+the `sheet_id` the reading chose: the table is then taken from the reading of
+that file (§22.7), as the reading answered it, and not sent again.
 """
 
-import base64
-import binascii
 import json
 import unicodedata
 import uuid
+from functools import partial
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Request
@@ -28,6 +31,12 @@ from app.modules.drive.application import service as drive
 from app.modules.price_deviation.application import stored as price_deviation
 
 from ..application import spreadsheets, stored
+from ..application.workbooks import (
+    exactly_one,
+    names_one_table,
+    read_table,
+    workbook_file,
+)
 from ..contracts import DocumentError, DocumentRole
 from ..domain.spreadsheet import Edit
 from ..infrastructure.validation import (
@@ -39,7 +48,9 @@ from ..infrastructure.validation import (
 from ..spreadsheet_contracts import Sheet
 from .stored_router import (
     DocumentOut,
+    KeptFileIn,
     SpreadsheetSummaryOut,
+    StoredFileIn,
     base64_limit,
     document_json,
     read_bounded_body,
@@ -67,19 +78,17 @@ class ReplacesIn(BaseModel):
     expected_revision: Revision
 
 
-class DriveFileIn(BaseModel):
+class DriveFileIn(KeptFileIn):
     """A Folder Pengadaan file PRISM already keeps, and the SHA-256 of the
     bytes the browser read the table from."""
 
-    model_config = ConfigDict(extra="forbid")
-    id: uuid.UUID
-    sha256: Annotated[str, Field(pattern=r"^[0-9a-fA-F]{64}$")]
-
 
 class SpreadsheetUploadIn(BaseModel):
-    """`sheet` is the browser's `SpreadsheetSheet` of the chosen table. The
-    workbook comes as `content` (base64), or as `drive_file` when PRISM already
-    keeps it from a Folder Pengadaan; exactly one of them."""
+    """`sheet` is the browser's `SpreadsheetSheet` of the chosen table, or
+    `sheet_id` names it in the reading of a `stored_file`; exactly one of
+    them. The workbook comes as `content` (base64), as `drive_file` when PRISM
+    already keeps it from a Folder Pengadaan, or as `stored_file`; exactly one
+    of them."""
 
     model_config = ConfigDict(extra="forbid")
     # OE or VENDOR_BID; another role is refused INVALID_DOCUMENT_ROLE.
@@ -92,7 +101,10 @@ class SpreadsheetUploadIn(BaseModel):
     # The original .xlsx, .xlsm or .xls, base64.
     content: str | None = None
     drive_file: DriveFileIn | None = None
-    sheet: Sheet
+    stored_file: StoredFileIn | None = None
+    sheet: Sheet | None = None
+    # The `id` of a table of the reading (§22.1 `sheets`); with `stored_file` only.
+    sheet_id: Annotated[str, Field(min_length=1, max_length=400)] | None = None
 
 
 def _filename(value: str) -> str:
@@ -111,7 +123,7 @@ def _upload_limit(max_upload: int) -> int:
     return base64_limit(max_upload) + SHEET_BYTES + 64 * 1024
 
 
-def _parse(body: bytes) -> tuple[SpreadsheetUploadIn, dict[str, Any]]:
+def _parse(body: bytes) -> tuple[SpreadsheetUploadIn, dict[str, Any] | None]:
     try:
         inspect_json(body, max_depth=SHEET_DEPTH, max_tokens=SHEET_TOKENS)
     except JSONLimitError as exc:
@@ -122,7 +134,7 @@ def _parse(body: bytes) -> tuple[SpreadsheetUploadIn, dict[str, Any]]:
         # Shape only: the browser's reading is trusted in stage 1.
         raise DocumentError("INVALID_SHEET") from exc
     # Kept exactly as the browser sent it, once its shape is known to be right.
-    return upload, json.loads(body)["sheet"]
+    return upload, json.loads(body).get("sheet")
 
 
 @router.post(
@@ -148,28 +160,58 @@ async def upload_spreadsheet(
         raise DocumentError("INVALID_DOCUMENT_ROLE")
     name = _filename(upload.filename)
     extension, _ = spreadsheet_kind(name)
-    if (upload.content is None) == (upload.drive_file is None):
+    if not exactly_one(
+        upload.content, upload.drive_file, upload.stored_file
+    ) or not names_one_table(upload.sheet, upload.sheet_id, upload.stored_file):
         raise DocumentError("INVALID_SHEET")
-    if upload.role == DocumentRole.OE:
-        # Uploaded or from a Folder Pengadaan: closed while OE Workspace has a Draft.
-        await run_in_threadpool(oe_workspace.require_no_draft, db, procurement_id)
-    if upload.drive_file is not None:
-        drive_file = upload.drive_file
-        extension, content = await run_in_threadpool(
-            drive.stored_for_upload,
-            db,
-            request.app.state.original_files,
-            procurement_id,
-            drive_file.id,
-            drive_file.sha256,
+    role = DocumentRole(upload.role)
+    replaces = upload.replaces
+    database = request.app.state.database
+    files = request.app.state.original_files
+
+    def refuse_early() -> None:
+        # Refusals that need no file, in a short transaction: no connection
+        # waits on a reading, and a save that will be refused is not read.
+        with database.transaction() as early:
+            if role == DocumentRole.OE:
+                # Uploaded or from a Folder Pengadaan: closed while OE
+                # Workspace has a Draft.
+                oe_workspace.require_no_draft(early, procurement_id)
+            if upload.stored_file is not None:
+                spreadsheets.check_upload(
+                    early,
+                    procurement_id,
+                    role,
+                    upload.vendor_id,
+                    replaces.document_id if replaces else None,
+                    replaces.expected_revision if replaces else None,
+                )
+
+    def read_drive_file(drive_file: DriveFileIn) -> tuple[str, bytes]:
+        with database.transaction() as kept:
+            return drive.stored_for_upload(
+                kept, files, procurement_id, drive_file.id, drive_file.sha256
+            )
+
+    if role == DocumentRole.OE or upload.stored_file is not None:
+        await run_in_threadpool(refuse_early)
+    extension, content = await workbook_file(
+        request.app.state.stored_uploads,
+        account,
+        extension=extension,
+        content=upload.content,
+        stored_file=upload.stored_file,
+        read_drive_file=None
+        if upload.drive_file is None
+        else partial(read_drive_file, upload.drive_file),
+    )
+    if upload.sheet_id is not None:
+        sheet = await read_table(
+            request.app.state.spreadsheet_reader, content, name, role, upload.sheet_id
         )
-        if extension not in SPREADSHEET_TYPES:
-            raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
-    else:
-        try:
-            content = base64.b64decode(upload.content or "", validate=True)
-        except (binascii.Error, ValueError) as exc:
-            raise DocumentError("DOCUMENT_UNREADABLE") from exc
+    if role == DocumentRole.OE:
+        # Again where the file is stored: a Draft may have started meanwhile.
+        await run_in_threadpool(oe_workspace.require_no_draft, db, procurement_id)
     if len(content) > settings.max_spreadsheet_bytes:
         raise DocumentError("DOCUMENT_TOO_LARGE", 413)
     await run_in_threadpool(StructuralContentValidator().validate, content, extension)
@@ -183,17 +225,15 @@ async def upload_spreadsheet(
         request.app.state.original_files,
         spreadsheets.NewSpreadsheet(
             procurement_id=procurement_id,
-            role=DocumentRole(upload.role),
+            role=role,
             vendor_id=upload.vendor_id,
             filename=name,
             extension=extension,
             content_type=content_type,
             content=content,
             sheet=sheet,
-            replaces=upload.replaces.document_id if upload.replaces else None,
-            replaces_revision=upload.replaces.expected_revision
-            if upload.replaces
-            else None,
+            replaces=replaces.document_id if replaces else None,
+            replaces_revision=replaces.expected_revision if replaces else None,
         ),
     )
     # A file of a Drive review batch is saved: its batch item is done with it.

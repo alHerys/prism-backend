@@ -3,11 +3,12 @@
 The upload is one JSON body holding the XLSX (base64) and the table read from
 it, as for an OE Pengadaan: the table the server's spreadsheet reader answered
 (§22), or the browser's own reading where the server does not read; the body
-is bounded before it is decoded. Money travels as decimal text.
+is bounded before it is decoded. In place of the XLSX it may name a stored
+upload of this Akun (`stored_file`, data-contracts §23.5), and then send only
+the `sheet_id` of the reading in place of the table. Money travels as decimal
+text.
 """
 
-import base64
-import binascii
 import json
 import uuid
 from datetime import datetime
@@ -29,8 +30,14 @@ from app.modules.documents.api.spreadsheet_router import (
     _filename,
     _upload_limit,
 )
-from app.modules.documents.api.stored_router import read_bounded_body
-from app.modules.documents.contracts import DocumentError
+from app.modules.documents.api.stored_router import StoredFileIn, read_bounded_body
+from app.modules.documents.application.workbooks import (
+    exactly_one,
+    names_one_table,
+    read_table,
+    workbook_file,
+)
+from app.modules.documents.contracts import DocumentError, DocumentRole
 from app.modules.documents.infrastructure.validation import (
     SPREADSHEET_TYPES,
     XLSX_MIME,
@@ -168,16 +175,19 @@ def _detail(db, document_id: uuid.UUID) -> dict:
 
 class HistoricalUploadIn(BaseModel):
     """`sheet` is the `SpreadsheetSheet` of the OE table as read, with its
-    `heading` (kop) when read; `content` is the original .xlsx, .xlsm or
-    .xls, base64."""
+    `heading` (kop) when read, or `sheet_id` names it in the reading of a
+    `stored_file`; exactly one of them. `content` is the original .xlsx,
+    .xlsm or .xls, base64, or `stored_file` names it; exactly one of them."""
 
     model_config = ConfigDict(extra="forbid")
     filename: Annotated[str, Field(max_length=1024)]
-    content: str
-    sheet: Sheet
+    content: str | None = None
+    stored_file: StoredFileIn | None = None
+    sheet: Sheet | None = None
+    sheet_id: Annotated[str, Field(min_length=1, max_length=400)] | None = None
 
 
-def _parse(body: bytes) -> tuple[HistoricalUploadIn, dict[str, Any]]:
+def _parse(body: bytes) -> tuple[HistoricalUploadIn, dict[str, Any] | None]:
     try:
         inspect_json(body, max_depth=SHEET_DEPTH, max_tokens=SHEET_TOKENS)
     except JSONLimitError as exc:
@@ -186,7 +196,7 @@ def _parse(body: bytes) -> tuple[HistoricalUploadIn, dict[str, Any]]:
         upload = HistoricalUploadIn.model_validate_json(body)
     except ValidationError as exc:
         raise DocumentError("INVALID_SHEET") from exc
-    return upload, json.loads(body)["sheet"]
+    return upload, json.loads(body).get("sheet")
 
 
 @router.post(
@@ -206,10 +216,25 @@ async def upload_historical(
     upload, sheet = await run_in_threadpool(_parse, body)
     name = _filename(upload.filename)
     extension, _ = spreadsheet_kind(name)
-    try:
-        content = base64.b64decode(upload.content, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise DocumentError("DOCUMENT_UNREADABLE") from exc
+    if not exactly_one(upload.content, upload.stored_file) or not names_one_table(
+        upload.sheet, upload.sheet_id, upload.stored_file
+    ):
+        raise DocumentError("INVALID_SHEET")
+    extension, content = await workbook_file(
+        request.app.state.stored_uploads,
+        account,
+        extension=extension,
+        content=upload.content,
+        stored_file=upload.stored_file,
+    )
+    if upload.sheet_id is not None:
+        sheet = await read_table(
+            request.app.state.spreadsheet_reader,
+            content,
+            name,
+            DocumentRole.OE,
+            upload.sheet_id,
+        )
     if len(content) > settings.max_spreadsheet_bytes:
         raise DocumentError("DOCUMENT_TOO_LARGE", 413)
     await run_in_threadpool(StructuralContentValidator().validate, content, extension)
@@ -484,12 +509,14 @@ class SaveWorkspaceIn(BaseModel):
 
 class FinishWorkspaceIn(SaveWorkspaceIn):
     """The tree as finished, the harga satuan of each Item by id as the table
-    shows them, and the XLSX the page wrote from them (base64) with the table
-    the browser read from it."""
+    shows them, and the XLSX the page wrote from them (base64 `content`, or a
+    `stored_file` of it; exactly one) with the table the browser read from it:
+    PRISM's own layout, which the server's reader does not read."""
 
     prices: dict[str, Any]
     filename: Annotated[str, Field(max_length=1024)]
-    content: str
+    content: str | None = None
+    stored_file: StoredFileIn | None = None
     sheet: Sheet
 
 
@@ -567,10 +594,17 @@ async def finish_workspace(
     extension, content_type = validator.describe(name, XLSX_MIME)
     if extension != "xlsx":
         raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
-    try:
-        content = base64.b64decode(parsed.content, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise DocumentError("DOCUMENT_UNREADABLE") from exc
+    if not exactly_one(parsed.content, parsed.stored_file):
+        raise DocumentError("INVALID_SHEET")
+    kept, content = await workbook_file(
+        request.app.state.stored_uploads,
+        account,
+        extension=extension,
+        content=parsed.content,
+        stored_file=parsed.stored_file,
+    )
+    if kept != "xlsx":
+        raise DocumentError("UNSUPPORTED_DOCUMENT", 415)
     if len(content) > settings.max_upload_bytes:
         raise DocumentError("DOCUMENT_TOO_LARGE", 413)
     await run_in_threadpool(validator.validate, content, "xlsx")
