@@ -1491,7 +1491,10 @@ BROKEN = {
         "CELL_NOT_IN_SHEET",
         _rows("4 G0\n5 I1\n6 T0 AMOUNT_COMBINED=h6"),
     ),
-    "an unknown cell role": ("CELL_ROLE", _rows("4 G0\n5 I1\n6 T0 TOTAL=H6")),
+    "an unknown cell role": (
+        "CELL_ROLE role=TOTAL",
+        _rows("4 G0\n5 I1\n6 T0 TOTAL=H6"),
+    ),
     "one role twice in a row": (
         "CELL_REPEATED",
         _rows("4 G0\n5 I1\n6 T0 AMOUNT_COMBINED=H6 AMOUNT_COMBINED=H6"),
@@ -1522,6 +1525,32 @@ def test_an_answer_that_fails_a_check_is_not_used(start, reason, change, caplog)
     assert line.startswith("SPREADSHEET_READ_FAILED provider=fake")
     assert line.endswith(f" code=INVALID_ANSWER reason={reason}")
     assert "input_tokens=1200 output_tokens=340 thinking_tokens=56" in line
+
+
+def test_a_heading_row_named_that_holds_nothing_is_left_out(start):
+    # A heading merged over rows 2-3 holds its text in row 3 only.
+    client, _ = start(broken(lambda a, t: _set(t, "header_rows", [2, 3])))
+
+    response = read(client, workbook(RAB))
+
+    assert sorted(rows_of(response)) == [4, 5, 6]
+
+
+@pytest.mark.parametrize("pointer", ["NUMBER=A5", "UNIT=D5", "IGNORE=B5"])
+def test_a_line_pointing_a_number_unit_or_ignored_cell_is_read_from_the_columns(
+    start, pointer
+):
+    # Only figures and the description are pointed to per row; the number and
+    # the unit are read from their columns either way.
+    rows = f"4 G0\n5 I1 {pointer}\n6 T0 AMOUNT_COMBINED=H6"
+    client, _ = start(broken(_rows(rows)))
+
+    response = read(client, workbook(RAB))
+
+    item = rows_of(response)[5]
+    assert item["number"] == "1"
+    assert item["unit"] == value("ls", "D5")
+    assert item["description"] == "Mobilisasi alat"
 
 
 @pytest.mark.parametrize(
@@ -1906,6 +1935,45 @@ def test_a_part_that_fails_twice_leaves_the_file_unread(
     else:
         # No part is asked for without a first answer to go on.
         assert len(asked) == tries and parts_of(ai) == []
+
+
+def test_a_first_answer_broken_twice_logs_both_reasons_and_the_role(start, caplog):
+    answers = iter(
+        [
+            ANSWER | {"tables": [ANSWER["tables"][0] | {"header_rows": [2]}]},
+            ANSWER
+            | {"tables": [ANSWER["tables"][0] | {"rows": "4 G0\n5 I1 TOTAL=H5"}]},
+        ]
+    )
+    client, _ = start(lambda request: next(answers), spreadsheet_part_rows=4)
+
+    with caplog.at_level("INFO", logger="app.extraction"):
+        response = read(client, workbook(LONG))
+
+    assert (response.status_code, code(response)) == (503, "SPREADSHEET_NOT_READ")
+    (line,) = [
+        m for r in caplog.records if (m := r.getMessage()).startswith("SPREADSHEET")
+    ]
+    assert line.endswith(
+        " earlier=INVALID_ANSWER:HEADER_ROW code=INVALID_ANSWER reason=CELL_ROLE"
+        " role=TOTAL"
+    )
+
+
+def test_a_reading_names_what_of_the_answer_it_left_out(start, caplog):
+    rows = "4 G0\n5 I1 NUMBER=A5 UNIT=D5\n6 T0 AMOUNT_COMBINED=H6 NUMBER=A6"
+    client, _ = start(
+        broken(lambda a, t: (_set(t, "header_rows", [2, 3]), _set(t, "rows", rows)))
+    )
+
+    with caplog.at_level("INFO", logger="app.extraction"):
+        rows_of(read(client, workbook(RAB)))
+
+    (line,) = [
+        m for r in caplog.records if (m := r.getMessage()).startswith("SPREADSHEET")
+    ]
+    assert line.startswith("SPREADSHEET_READ ")
+    assert " left_out=HEADER_ROW:1,NUMBER:2,UNIT:1" in line
 
 
 def test_the_other_parts_are_answered_when_one_fails(start):

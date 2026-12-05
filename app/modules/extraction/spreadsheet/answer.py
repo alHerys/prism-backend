@@ -20,6 +20,7 @@ checked (`checks`), with what of the workbook the table does not carry.
 """
 
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -88,6 +89,9 @@ PARENT_KINDS = ("GROUP", "ITEM")
 # Roles of several columns by design: the numbering and the description move
 # right with depth.
 SPREAD_ROLES = ("NUMBER", "DESCRIPTION")
+# Column roles never pointed to per row: the number and the unit are read from
+# their columns. An answer that points one anyway is read as if it did not.
+READ_FROM_COLUMN = ("NUMBER", "UNIT", "IGNORE")
 # Roles read for Item Pekerjaan and Keterangan only.
 ITEM_ROLES = (
     "VOLUME",
@@ -109,14 +113,17 @@ class BrokenAnswer(ValueError):
     """The answer cannot be used. `reason` names the check; it never carries
     content, so it is safe to log."""
 
-    def __init__(self, reason: str):
+    def __init__(self, reason: str, detail: str = ""):
         super().__init__(reason)
         self.reason = reason
+        # A name from the answer's own vocabulary, such as `role=TOTAL`.
+        self.detail = detail
 
     @property
     def failure(self) -> str:
         """The reading's failure, as logged."""
-        return f"INVALID_ANSWER reason={self.reason}"
+        detail = f" {self.detail}" if self.detail else ""
+        return f"INVALID_ANSWER reason={self.reason}{detail}"
 
 
 @dataclass(frozen=True)
@@ -163,6 +170,10 @@ class Answer:
     tables: tuple[dict[str, Any], ...]
     # Sheet name → its rows that print a price but are left out of its table.
     left_out: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+    # What of the answer was not used, for the log: HEADER_ROW for a heading
+    # row that holds nothing, a role for a cell pointed to per row that is
+    # read from its column (READ_FROM_COLUMN) → how many times.
+    unused: Mapping[str, int] = field(default_factory=dict)
 
 
 def _require(condition: object, reason: str) -> None:
@@ -289,11 +300,17 @@ def _columns(
 
 
 def _overrides(
-    pairs: Iterable[tuple[str, str]], cells: dict[str, WorkbookCell]
+    pairs: Iterable[tuple[str, str]],
+    cells: dict[str, WorkbookCell],
+    unused: Counter[str],
 ) -> dict[str, WorkbookCell]:
     found: dict[str, WorkbookCell] = {}
     for role, address in pairs:
-        _require(role in CELL_ROLES, "CELL_ROLE")
+        if role in READ_FROM_COLUMN:
+            unused[role] += 1
+            continue
+        if role not in CELL_ROLES:
+            raise BrokenAnswer("CELL_ROLE", f"role={role[:40]}")
         _require(role not in found, "CELL_REPEATED")
         _require(address in cells, "CELL_NOT_IN_SHEET")
         cell = cells[address]
@@ -482,7 +499,10 @@ class _Table:
 
 
 def _table(
-    raw: Any, sheets: dict[str, WorkbookSheet], warnings: list[str]
+    raw: Any,
+    sheets: dict[str, WorkbookSheet],
+    warnings: list[str],
+    unused: Counter[str],
 ) -> tuple[dict[str, Any], Totals, tuple[int, ...]] | None:
     """The table one entry of the answer reads, or None when it holds notes
     only."""
@@ -493,11 +513,15 @@ def _table(
     filled = {cell.row for cell in sheet.cells}
     headers = table["header_rows"]
     _require(
-        isinstance(headers, list)
-        and headers
-        and all(_integer(r) and r in filled for r in headers),
-        "HEADER_ROW",
+        isinstance(headers, list) and all(_integer(r) for r in headers), "HEADER_ROW"
     )
+    # A heading merged over several rows holds its text in some of them only;
+    # the rows of it that hold nothing are left out.
+    named = len(headers)
+    headers = [r for r in headers if r in filled]
+    _require(headers, "HEADER_ROW")
+    if len(headers) < named:
+        unused["HEADER_ROW"] += named - len(headers)
     view = _Table(sheet, *_columns(table["columns"], {c.column for c in sheet.cells}))
     kept: dict[int, Line] = {}
     for line in read_lines(table["rows"]):
@@ -513,7 +537,7 @@ def _table(
     for number, (parent, level) in _tree([kept[n] for n in sorted(kept)]).items():
         _require(level <= MAX_LEVEL, "TOO_DEEP")
         entry = kept[number]
-        overrides = _overrides(entry.cells, view.cells)
+        overrides = _overrides(entry.cells, view.cells, unused)
         line = view.row(number, entry.kind, parent, level, overrides)
         if not _in_table(entry, line, body_end):
             continue
@@ -684,10 +708,11 @@ def read_answer(
     tables = answer["tables"]
     _require(isinstance(tables, list) and tables, "NO_TABLE")
     warnings = sheet_warnings(kind, expected_role, groups)
+    unused: Counter[str] = Counter()
     checked = [
         read
         for table in tables
-        if (read := _table(table, by_name, list(warnings))) is not None
+        if (read := _table(table, by_name, list(warnings), unused)) is not None
     ]
     built = tuple(table for table, _, _ in checked)
     _require(len({table["id"] for table in built}) == len(built), "SHEET_REPEATED")
@@ -696,4 +721,4 @@ def read_answer(
         [_summary(by_name[name]) for name in summaries],
     )
     left_out = {table["id"]: rows for table, _, rows in checked if rows}
-    return Answer(kind, built, left_out)
+    return Answer(kind, built, left_out, dict(sorted(unused.items())))
