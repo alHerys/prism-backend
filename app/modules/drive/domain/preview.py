@@ -22,7 +22,10 @@ def taken_files(files: list[dict[str, Any]], oe_file_id: str | None) -> list[Tak
     oe_options: list[dict[str, Any]] = []
     cards: dict[str, dict[str, Any]] = {}
     for entry in files:
-        if entry["problem"] is not None or entry["role"] == "OTHER":
+        # A file that could not be read is never taken: Periksa lagi reads it again.
+        if entry.get("not_read") or entry["problem"] is not None:
+            continue
+        if entry["role"] == "OTHER":
             continue
         if entry["role"] == "OE":
             oe_options.append(entry)
