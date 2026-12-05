@@ -480,14 +480,14 @@ def test_a_workbook_the_reader_fails_on_is_left_unread_alone(
 
     assert answer["status"] == "READY", answer
     files = by_name(answer)
-    # Its name still places it, so it is taken and read again from the review.
+    # Its name still places it, yet it is not taken: the next check reads it again.
     assert summary(files["Penawaran-Karang.xlsx"]) == {
         "role": "VENDOR_BID",
         "vendor_name": "PT Karang Bahari Fiktif",
         "problem": None,
         "not_read": True,
     }
-    # Nothing places this one: it is not taken, and the next check reads it.
+    # Nothing places this one: it is not taken either.
     assert summary(files["Data 2.xlsx"]) == {
         "role": "OTHER",
         "vendor_name": None,
@@ -502,20 +502,11 @@ def test_a_workbook_the_reader_fails_on_is_left_unread_alone(
     assert [item["file"]["name"] for item in items] == [
         "Data 1.xlsx",
         "Form-A5-Karang.pdf",
-        "Penawaran-Karang.xlsx",
     ]
+    assert sorted(overview(first)["links"][0]["taken"]) == ["f-a5-karang", "f-data"]
 
-    # Coba lagi on the review reads that one file again.
+    # Periksa lagi chooses the files the check could not read, and reads them.
     ai.kinds["Penawaran-Karang.xlsx"] = "VENDOR_BID"
-    again = open_reading(
-        first, files["Penawaran-Karang.xlsx"], UNREAD_KARANG, role="VENDOR_BID"
-    )
-    assert again.status_code == 200, again.text
-    assert again.json()["document_kind"] == "VENDOR_BID"
-    assert ai.asked.count("Penawaran-Karang.xlsx") == 2
-
-    # Periksa lagi chooses the files the check could not read; the one read
-    # since from the review is not asked again.
     ai.kinds["Data 2.xlsx"] = "VENDOR_BID"
     since = taken.json()["batch_id"]
     later = check(first, procurement, since=since)
@@ -523,7 +514,8 @@ def test_a_workbook_the_reader_fails_on_is_left_unread_alone(
         "Penawaran-Karang.xlsx",
         "Data 2.xlsx",
     ]
-    assert later["files"][1]["role"] == "VENDOR_BID"
+    assert later["files"][0]["role"] == "VENDOR_BID"
+    assert "not_read" not in later["files"][0]
     assert ai.asked.count("Data 1.xlsx") == 1
     assert ai.asked.count("Penawaran-Karang.xlsx") == 2
 
