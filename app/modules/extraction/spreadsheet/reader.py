@@ -282,7 +282,9 @@ class SpreadsheetReader:
         except TimeoutError as exc:
             raise self._failed("DEADLINE", tally.usage, started) from exc
         except NotAnswered as failure:
-            raise self._failed(failure.reason, tally.usage, started) from failure
+            raise self._failed(
+                failure.reason, tally.usage, started, failure.earlier
+            ) from failure
 
         def check(data: Any) -> Answer:
             return read_answer(data, sheets, None)
@@ -303,12 +305,14 @@ class SpreadsheetReader:
             deadline=deadline,
         )
         usage = tally.usage or Usage(self.client.model, None, None, None)
-        extra = {}
+        extra: dict[str, Any] = {}
         if repaired.rounds:
             extra = {
                 "repairs": repaired.rounds,
                 "failed_checks": f"{repaired.before}>{repaired.after}",
             }
+        if unused := check(data).unused:
+            extra["left_out"] = ",".join(f"{name}:{n}" for name, n in unused.items())
         self._log("SPREADSHEET_READ", usage, started, **extra)
         return data, usage
 
@@ -349,9 +353,20 @@ class SpreadsheetReader:
             raise DocumentError(code) from exc
 
     def _failed(
-        self, reason: str, usage: Usage | None, started: float
+        self,
+        reason: str,
+        usage: Usage | None,
+        started: float,
+        earlier: tuple[str, ...] = (),
     ) -> SpreadsheetNotRead:
-        self._log("SPREADSHEET_READ_FAILED", usage, started, code=reason)
+        extra = {}
+        if earlier:
+            # One word each: `INVALID_ANSWER reason=HEADER_ROW` as
+            # `INVALID_ANSWER:HEADER_ROW`.
+            extra["earlier"] = ",".join(
+                r.replace(" reason=", ":").replace(" ", ":") for r in earlier
+            )
+        self._log("SPREADSHEET_READ_FAILED", usage, started, **extra, code=reason)
         return SpreadsheetNotRead(reason)
 
     def _log(self, event: str, usage: Usage | None, started: float, **extra) -> None:

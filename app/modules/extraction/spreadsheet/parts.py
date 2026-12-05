@@ -65,9 +65,11 @@ class NotAnswered(Exception):
     """No usable answer. `reason` is the client's failure code or the check its
     answer failed, as logged; never content."""
 
-    def __init__(self, reason: str):
+    def __init__(self, reason: str, earlier: tuple[str, ...] = ()):
         super().__init__(reason)
         self.reason = reason
+        # The reasons of the tries before the last, oldest first.
+        self.earlier = earlier
 
 
 class Tally:
@@ -329,25 +331,28 @@ async def send[T](
 ) -> T:
     """`read` of the first usable answer in `tries` requests."""
     reason, cause = "", None
+    reasons: list[str] = []
     for _ in range(tries):
         try:
             reply = await client.generate(request)
         except ExtractionFailed as failure:
             tally.add(failure.usage)
             reason, cause = failure.code, failure
+            reasons.append(reason)
             if failure.code in REFUSED:
                 break
             continue
         except Exception as exc:
             # The exception text may quote the document; name its type only.
             reason = f"PROVIDER_ERROR type={type(exc).__name__}"
-            raise NotAnswered(reason) from exc
+            raise NotAnswered(reason, tuple(reasons)) from exc
         tally.add(reply.usage)
         try:
             return read(reply.data)
         except BrokenAnswer as broken:
             reason, cause = broken.failure, broken
-    raise NotAnswered(reason) from cause
+            reasons.append(reason)
+    raise NotAnswered(reason, tuple(reasons[:-1])) from cause
 
 
 async def _together[T](calls: Iterable[Awaitable[T]]) -> list[T]:
