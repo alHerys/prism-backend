@@ -545,8 +545,8 @@ Historis belongs to no Pengadaan. Money is decimal text; an empty price is
 | `PUT /api/bank/historical-documents/{id}/metadata` `{"expected_revision","function_name","period"}` | One of the 15 Fungsi (`FUNGSI_UNKNOWN`) and a four-digit year (`INVALID_PERIOD`). A change makes it a Draft again and takes its references out until it is published again |
 | `POST /api/bank/historical-documents/{id}/confirmation` `{"expected_revision","acknowledged"}` | Draft to Terkonfirmasi; source warnings need `acknowledged` (`WARNING_REQUIRED`) |
 | `POST /api/bank/historical-documents/{id}/publication` `{"expected_revision"}` | Terkonfirmasi to Dipublikasikan: one Referensi Historis per Item Pekerjaan with a Satuan. Refused `METADATA_REQUIRED` without Fungsi and periode, `CONFIRMATION_REQUIRED` before confirmation, `409 ALREADY_PUBLISHED` |
-| `GET /api/bank/summary` | `{"reference_count","units":[...],"documents":{"draft","confirmed","published"}}` |
-| `POST /api/bank/estimate` `{"description","unit","quantity"}` | Bantuan Estimasi; nothing is saved. `{"references":[...],"material_unit_price","services_unit_price","unit_price","material_total","services_total","total"}`, figures `null` without a matching reference; `INVALID_QUANTITY` |
+| `GET /api/bank/summary` | `{"reference_count","units":[...],"documents":{"draft","confirmed","published"}}`; `units` the distinct Satuan Standar of the references |
+| `POST /api/bank/estimate` `{"description","unit","quantity","use_similar"}` | Bantuan Estimasi; nothing is saved but the vectors of Acuan Mirip. `{"unit","references":[...],"similar_candidates":[...],"similar_unavailable","material_unit_price","services_unit_price","unit_price","material_total","services_total","total"}`, `unit` the Satuan Standar searched, figures from `references` alone and `null` without one; `use_similar` (default `false`) prices the Acuan Mirip, otherwise they wait in `similar_candidates`; `INVALID_QUANTITY` |
 
 An OE Historis is `{id, filename, byte_size, sha256, sheet_name, warnings,
 item_count, reference_count, function_name, period, status, revision,
@@ -554,9 +554,15 @@ acknowledged, uploaded_at, uploaded_by, updated_at, updated_by, confirmed_at,
 confirmed_by, published_at, published_by}`; `status` is `DRAFT`, `CONFIRMED` or
 `PUBLISHED`, and the Fungsi starts as the one the kop names exactly, if any. A
 reference is `{id, source, document_id, document_name, procurement_id,
-function_name, period, description, unit, material, services, total,
-location}`, `source` `HISTORICAL_OE` or `PROCUREMENT_OE`, `total` the Harga
-Satuan Material + Jasa.
+function_name, period, description, unit, volume, group, material, services,
+total, location, similar}`, `source` `HISTORICAL_OE` or `PROCUREMENT_OE`,
+`similar` true for an Acuan Mirip (below), `volume` the
+Item's Volume in its own `unit` (decimal text or `null`), `group` its
+Kelompok induk (the uraian of the row directly above it, `null` without one or
+when blank; shown, never matched), `total` the Harga Satuan Material + Jasa.
+An OE Historis copies Volume and Kelompok induk from its table as read when
+published (migration 0018 filled those published before); an OE Pengadaan
+reads them from its confirmed rows.
 
 The confirmed OE of every Pengadaan is in Bank Data OE without a Draft: its
 Item Pekerjaan with a Satuan, the Pengadaan's Fungsi, and the year (WIB) it was
@@ -564,20 +570,59 @@ confirmed as periode. They are read from the current OE's confirmed rows, so a
 replaced OE leaves at once (its successor enters when confirmed) and a removed
 one is gone.
 
-A reference matches when its Satuan is exactly the one asked for and its
-uraian holds every typed word, ignoring case. Harga Satuan acuan Material and
+Satuan are matched by their Satuan Standar: `m2`, `M2` and `m²` are `m²`;
+`m3`, `M3` and `m³` are `m³`; `kg`, `Kg` and `KG` are `kg`; `ltr`, `liter`,
+`l` and `L` are `l`; `ls`, `Ls` and `LS` are `ls`. Any other Satuan (`bh`,
+`Ea`, `m'`, ...) is its own Satuan Standar and matches exactly. A reference
+keeps the Satuan its document writes. A reference matches when its Satuan
+Standar is that of the Satuan asked for and its uraian holds every typed word,
+ignoring case; a number at either end of a typed word matches whole ("4" finds
+`Pipa 4"` but not "Pipa 14", "Pipa 40", "Pipa 4,5" or "Tangki 4.000"), while a
+letter may sit inside a longer word ("cat" finds "Pengecatan"). Harga Satuan acuan Material and
 Jasa are each the middle value of the matching references (an empty price
 counts as 0; two middle values are averaged), the Harga Satuan acuan is their
 sum, and totals are Kuantitas × Harga Satuan, all `Decimal` with 50 significant
 digits and half-even rounding, as the frontend's decimal.js. Uploading,
 correcting, confirming and publishing record an Aktivitas of module `BANK`.
 
+Acuan Mirip (DEC-031, provisional): when words find fewer than three
+references, the other references of the same Satuan Standar are scored by the
+meaning of their uraian (cosine of Gemini embeddings, worked out here; no
+pgvector). Only scores of at least `PRISM_SIMILAR_MIN_SCORE` count, and every
+size number searched (a number before `inci`, `inch`, `"`, `mm`, `cm`, or after
+`dia.`, `diameter`, `Ø`, `DN`; a decimal comma as a point) must be in the uraian,
+so "6 inci" never takes "8 inci"; other numbers need not match. Uraian are
+taken from the best score, every reference of one uraian (ignoring case)
+together, until there are three references. They come back in
+`similar_candidates` until the request says `use_similar`; then they are found
+again by the same rule and priced with the others, `similar` true. Only the
+uraian and what is searched go to Google, never a price, Volume, Pengadaan or
+Fungsi. Each text's vector is kept in `text_embeddings` (per model, task and
+text) the first time an estimate needs it, so no text is sent twice, even by
+estimates asked at once. The search is on only with
+`PRISM_EXTRACTION_EXTERNAL_ALLOWED=true` (DEC-028) and a Gemini key; off, there
+are no Acuan Mirip and no flag. When Gemini fails (after the retries and time
+limits of the Gemini settings above), the figures stand on words alone,
+`similar_unavailable` is true, and the log says `SIMILAR_SEARCH_FAILED
+code=...` without any uraian; `TEXTS_EMBEDDED model=... task=... count=...`
+counts what was sent.
+
+| Setting | Purpose |
+| --- | --- |
+| `PRISM_EMBEDDING_MODEL` | Default `gemini-embedding-001` (768 numbers per text; blank means the default) |
+| `PRISM_SIMILAR_MIN_SCORE` | Default `0.75`, provisional; change only with Hery's approval |
+
 ### OE Workspace
 
 One Draft OE per Pengadaan, kept on the server (DEC-027). The tree is the
 page's `OeNode[]`: `{id, kind: "group"|"item", description, quantity?, unit?,
-typed?: {material, service}, children}`, Kelompok only at the top and Item
-Pekerjaan only inside a Kelompok; numbers, prices and sums are not kept.
+typed?: {material, service}, similar_accepted?, children}`, Kelompok only at the
+top and Item Pekerjaan only inside a Kelompok; numbers, prices and sums are not
+kept. `similar_accepted` (Items only; on a Kelompok `422 INVALID_TREE`) is
+"Pakai acuan mirip": sent `true`, `false`, `null` or left out (not used), and
+kept as sent; the page turns it off when an Item's uraian or Satuan Standar
+changes. Every Item read back carries a boolean, `false` for a Draft kept
+before it existed.
 
 | Route | Answer |
 | --- | --- |
@@ -792,7 +837,8 @@ docker compose up -d db
 
 Tests use a separate PostgreSQL database (`PRISM_TEST_DATABASE_URL`). The suite
 creates it when missing, rebuilds it from the migrations once per run, and empties
-every table around each database test. Tests use synthetic data only and call no
+every table around each database test. A migration test may take it back one
+revision and up again, as a deploy runs the new migration over older data. Tests use synthetic data only and call no
 external provider. Local environments, secrets, runtime files, and caches are
 excluded from Git.
 

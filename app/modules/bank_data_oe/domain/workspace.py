@@ -1,8 +1,9 @@
 """OE Workspace (DEC-027): the rules of one Draft OE of a Pengadaan.
 
 The tree is the page's `OeNode[]`: Kelompok Pekerjaan and Item Pekerjaan,
-with the harga satuan the Evaluator typed. Numbers, prices and sums are worked
-out from the tree and never kept. The rules are the frontend's
+with the harga satuan the Evaluator typed and whether "Pakai acuan mirip"
+(DEC-031) is used for the Item's Bantuan Estimasi. Numbers, prices and sums
+are worked out from the tree and never kept. The rules are the frontend's
 (`domain/oe-workspace.ts`, `oe-workspace-prices.ts`).
 """
 
@@ -74,12 +75,14 @@ def _price(value: Any) -> dict[str, str]:
 
 
 _GROUP_KEYS = {"id", "kind", "description", "children"}
-_ITEM_KEYS = _GROUP_KEYS | {"quantity", "unit", "typed"}
+_ITEM_KEYS = _GROUP_KEYS | {"quantity", "unit", "typed", "similar_accepted"}
 
 
 def checked_tree(tree: Any) -> list[dict[str, Any]]:
     """A whole tree as kept: Kelompok only at the top, rows only under a
-    Kelompok, unique ids, an Item with its kuantitas and satuan. Text is
+    Kelompok, unique ids, an Item with its kuantitas and satuan and whether
+    Pakai acuan mirip is used (`similar_accepted`, false when left out; the
+    page turns it off when the uraian or Satuan Standar changes). Text is
     trimmed and decimals written as the page writes them."""
     if not isinstance(tree, list):
         raise WorkspaceRuleError("INVALID_TREE")
@@ -119,6 +122,10 @@ def checked_tree(tree: Any) -> list[dict[str, Any]]:
                 row["unit"] = _text(node.get("unit"), MAX_UNIT)
                 if node.get("typed") is not None:
                     row["typed"] = _price(node["typed"])
+                accepted = node.get("similar_accepted")
+                if accepted is not None and not isinstance(accepted, bool):
+                    raise WorkspaceRuleError("INVALID_TREE")
+                row["similar_accepted"] = accepted is True
                 row["children"] = []
             else:
                 row["children"] = walk(node.get("children", []), depth + 1)
@@ -126,6 +133,17 @@ def checked_tree(tree: Any) -> list[dict[str, Any]]:
         return kept
 
     return walk(tree, 0)
+
+
+def read_tree(tree: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A kept tree as it is read: an Item kept before Items carried Pakai acuan
+    mirip has not used it."""
+    return [
+        {"similar_accepted": False, **node}
+        if node["kind"] == "item"
+        else {**node, "children": read_tree(node["children"])}
+        for node in tree
+    ]
 
 
 def items_of(tree: list[dict[str, Any]]) -> list[dict[str, Any]]:

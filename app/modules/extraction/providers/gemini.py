@@ -13,6 +13,10 @@ and a cap on readings in flight. A refused request (400/401/402/403/404) is not
 retried. Logs carry the HTTP status and attempt number only; never the key, the
 prompt, the PDF, or the reply.
 
+It also turns texts into vectors (`batchEmbedContents`, at most 100 texts a
+call) for Acuan Mirip (DEC-031), with the same limits and retries: only the
+texts are sent, and the vectors are checked before use.
+
 Sources (checked 21 November 2026):
 https://aistudio.google.com/docs/models, /docs/deprecations,
 /docs/structured-output, /docs/document-processing, /docs/thinking,
@@ -23,11 +27,13 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import random
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from decimal import Decimal
+from functools import partial
 from typing import Any, TypeVar
 
 import httpx
@@ -56,6 +62,13 @@ DEFAULT_MODEL = GEMINI_DEFAULT_MODEL
 ENDPOINT = (
     "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 )
+EMBED_ENDPOINT = (
+    "https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents"
+)
+# Gemini takes at most 100 texts in one batchEmbedContents call.
+EMBED_BATCH = 100
+# 100 vectors of 768 numbers, indented as Gemini sends them, take about 2 MiB.
+EMBED_REPLY_BYTES = 4 * 1024 * 1024
 UNREADABLE_TABLE = "Tabel Komponen Biaya belum dapat dibaca; periksa Form A5."
 MAX_REPLY_BYTES = 512 * 1024
 MAX_LINES = 200
@@ -366,6 +379,25 @@ def _read_reply(raw: bytes) -> ProviderOutput:
     return translate(reply)
 
 
+def _read_vectors(raw: bytes, count: int, dimensions: int) -> list[list[float]]:
+    """One vector of `dimensions` finite numbers per text sent, in order."""
+    try:
+        embeddings = json.loads(raw)["embeddings"]
+        if not isinstance(embeddings, list) or len(embeddings) != count:
+            raise ValueError
+        vectors = []
+        for embedding in embeddings:
+            values = embedding["values"]
+            if not isinstance(values, list) or len(values) != dimensions:
+                raise ValueError
+            if not all(type(v) in (int, float) and math.isfinite(v) for v in values):
+                raise ValueError
+            vectors.append([float(v) for v in values])
+    except (ValueError, KeyError, TypeError, RecursionError) as exc:
+        raise ExtractionFailed("INVALID_EMBEDDING") from exc
+    return vectors
+
+
 # --- HTTP ---------------------------------------------------------------------------
 
 
@@ -500,7 +532,42 @@ class GeminiProvider:
         """The Vendor printed in a few lines of a Rincian Penawaran, or None."""
         return await self._call(self._vendor_body(lines), _read_vendor)
 
-    async def _call(self, body: dict, read: Callable[[bytes], R]) -> R:
+    async def embed(
+        self, texts: Sequence[str], task_type: str, dimensions: int
+    ) -> list[list[float]]:
+        """One vector per text, in order, `task_type` being Gemini's (such as
+        RETRIEVAL_DOCUMENT). Each call of at most 100 texts has its own time
+        limits and retries."""
+        vectors: list[list[float]] = []
+        for start in range(0, len(texts), EMBED_BATCH):
+            part = texts[start : start + EMBED_BATCH]
+            body = {
+                "requests": [
+                    {
+                        "model": f"models/{self.model}",
+                        "content": {"parts": [{"text": text}]},
+                        "taskType": task_type,
+                        "outputDimensionality": dimensions,
+                    }
+                    for text in part
+                ]
+            }
+            vectors += await self._call(
+                body,
+                partial(_read_vectors, count=len(part), dimensions=dimensions),
+                endpoint=EMBED_ENDPOINT,
+                reply_bytes=EMBED_REPLY_BYTES,
+            )
+        return vectors
+
+    async def _call(
+        self,
+        body: dict,
+        read: Callable[[bytes], R],
+        *,
+        endpoint: str = ENDPOINT,
+        reply_bytes: int | None = None,
+    ) -> R:
         if not self._key or not _MODEL_NAME.fullmatch(self.model or ""):
             raise ExtractionFailed("PROVIDER_NOT_CONFIGURED")
         deadline = time.monotonic() + self.deadline_seconds
@@ -510,20 +577,32 @@ class GeminiProvider:
         except TimeoutError as exc:
             raise ExtractionFailed("EXTRACTION_CAPACITY_BUSY") from exc
         try:
-            return await self._attempts(body, deadline, read)
+            return await self._attempts(
+                body,
+                deadline,
+                read,
+                endpoint.format(model=self.model),
+                reply_bytes or self.max_reply_bytes,
+            )
         finally:
             self._slots.release()
 
     async def _attempts(
-        self, body: dict, deadline: float, read: Callable[[bytes], R]
+        self,
+        body: dict,
+        deadline: float,
+        read: Callable[[bytes], R],
+        url: str,
+        reply_bytes: int,
     ) -> R:
-        url = ENDPOINT.format(model=self.model)
         for attempt in range(1, self.max_attempts + 1):
             remaining = deadline - time.monotonic()
             if remaining <= 1:
                 break
             try:
-                raw = await self._post(url, body, min(self.attempt_seconds, remaining))
+                raw = await self._post(
+                    url, body, min(self.attempt_seconds, remaining), reply_bytes
+                )
                 return read(raw)
             except _Retry as retry:
                 if attempt == self.max_attempts:
@@ -534,7 +613,9 @@ class GeminiProvider:
                 await self.sleep(pause)
         raise ExtractionFailed("PROVIDER_UNAVAILABLE")
 
-    async def _post(self, url: str, body: dict, seconds: float) -> bytes:
+    async def _post(
+        self, url: str, body: dict, seconds: float, reply_bytes: int
+    ) -> bytes:
         try:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(seconds, connect=min(seconds, 10)),
@@ -545,7 +626,7 @@ class GeminiProvider:
                 ) as response:
                     raw = bytearray()
                     async for chunk in response.aiter_bytes():
-                        if len(raw) + len(chunk) > self.max_reply_bytes:
+                        if len(raw) + len(chunk) > reply_bytes:
                             raise ExtractionFailed("INVALID_EXTRACTION")
                         raw.extend(chunk)
                     status = response.status_code

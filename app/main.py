@@ -29,6 +29,8 @@ from app.modules.activity.api.router import router as activity_router
 from app.modules.bank_data_oe.api.folder_router import router as bank_folder_router
 from app.modules.bank_data_oe.api.router import install_error_handler as bank_errors
 from app.modules.bank_data_oe.api.router import router as bank_router
+from app.modules.bank_data_oe.application.similar import TextEmbedder
+from app.modules.bank_data_oe.infrastructure.embeddings import build_similar_search
 from app.modules.documents.api.reading_router import router as reading_router
 from app.modules.documents.api.router import router as documents_router
 from app.modules.documents.api.spreadsheet_router import router as spreadsheet_router
@@ -115,6 +117,7 @@ def create_app(
     drive_client: DriveClient | None | object = FROM_SETTINGS,
     vendor_name_finder: VendorNameFinder | None | object = FROM_SETTINGS,
     spreadsheet_client: StructuredClient | None = None,
+    text_embedder: TextEmbedder | None = None,
 ) -> FastAPI:
     settings = settings if settings is not None else Settings()
     configure_logging(settings)
@@ -188,6 +191,12 @@ def create_app(
     )
     application.state.spreadsheet_reader = build_spreadsheet_reader(
         settings, spreadsheet_client, application.state.spreadsheet_readings
+    )
+
+    # Acuan Mirip in Bantuan Estimasi: Gemini embeddings unless an embedder is
+    # given; off without external providers (or without a Gemini key).
+    application.state.similar_search = build_similar_search(
+        settings, application.state.database, text_embedder
     )
 
     # Folder Pengadaan: read with the service account in the settings; without

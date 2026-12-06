@@ -62,7 +62,7 @@ router = APIRouter(
 Revision = Annotated[int, Field(strict=True, ge=1)]
 
 
-def _money(value: Decimal | None) -> str | None:
+def _decimal_text(value: Decimal | None) -> str | None:
     return None if value is None else plain(value)
 
 
@@ -161,8 +161,8 @@ def _detail(db, document_id: uuid.UUID) -> dict:
             {
                 "description": item.description,
                 "unit": item.unit,
-                "material": _money(item.material),
-                "services": _money(item.services),
+                "material": _decimal_text(item.material),
+                "services": _decimal_text(item.services),
                 "location": item.location,
                 "checks": [
                     {"code": code, "reason": reason} for code, reason in item.checks
@@ -336,7 +336,7 @@ def publish(
 
 class SummaryOut(BaseModel):
     reference_count: int
-    # Every Satuan of the Referensi Historis, for the Satuan choices.
+    # Every Satuan Standar of the Referensi Historis, for the Satuan choices.
     units: list[str]
     # OE Historis by status.
     documents: dict[str, int]
@@ -367,14 +367,20 @@ class ReferenceOut(BaseModel):
     period: str
     description: str
     unit: str
+    # Decimal text in `unit`, or null.
+    volume: str | None
+    # Kelompok induk: the uraian of the row directly above the Item, or null.
+    group: str | None
     material: str | None
     services: str | None
     # Harga Satuan per Satuan: Material + Jasa, an empty price counted as 0.
     total: str
     location: str
+    # An Acuan Mirip (DEC-031): found by meaning, not by every word.
+    similar: bool
 
 
-def _reference_json(ref: service.HistoricalReference) -> dict:
+def _reference_json(ref: service.HistoricalReference, *, similar: bool) -> dict:
     return {
         "id": ref.id,
         "source": ref.source,
@@ -385,10 +391,13 @@ def _reference_json(ref: service.HistoricalReference) -> dict:
         "period": ref.period,
         "description": ref.description,
         "unit": ref.unit,
-        "material": _money(ref.material),
-        "services": _money(ref.services),
+        "volume": _decimal_text(ref.volume),
+        "group": ref.group,
+        "material": _decimal_text(ref.material),
+        "services": _decimal_text(ref.services),
         "total": plain(unit_total(ref.material, ref.services)),
         "location": ref.location,
+        "similar": similar,
     }
 
 
@@ -398,12 +407,23 @@ class EstimateIn(BaseModel):
     unit: Annotated[str, Field(max_length=1000)]
     # Decimal text, such as 10 or 2.5.
     quantity: Annotated[str, Field(max_length=80)]
+    # "Pakai acuan mirip": price the Acuan Mirip with the references found by
+    # words. They are found again by the same rule; nothing is kept between.
+    use_similar: bool = False
 
 
 class EstimateOut(BaseModel):
-    """Figures are decimal text, or null when no reference matches."""
+    """Figures are decimal text from `references` alone, or null when there
+    are none."""
 
+    # The Satuan Standar searched; each reference keeps its own Satuan.
+    unit: str
+    # By words, then the Acuan Mirip with `use_similar` (`similar` true).
     references: list[ReferenceOut]
+    # Acuan Mirip found but not priced; empty with `use_similar`.
+    similar_candidates: list[ReferenceOut]
+    # The search by meaning failed: the figures stand on words alone.
+    similar_unavailable: bool
     material_unit_price: str | None
     services_unit_price: str | None
     unit_price: str | None
@@ -413,18 +433,33 @@ class EstimateOut(BaseModel):
 
 
 @router.post("/estimate", response_model=EstimateOut)
-def estimate(body: EstimateIn, db: SessionDep) -> dict:
+async def estimate(body: EstimateIn, request: Request) -> dict:
     """Bantuan Estimasi for one Item Pekerjaan. Nothing is saved."""
-    result = service.estimate(db, body.description, body.unit, body.quantity)
+    result = await service.estimate(
+        request.app.state.database,
+        request.app.state.similar_search,
+        body.description,
+        body.unit,
+        body.quantity,
+        use_similar=body.use_similar,
+    )
     e = result.estimate
     return {
-        "references": [_reference_json(r) for r in result.references],
-        "material_unit_price": _money(e.material_unit_price),
-        "services_unit_price": _money(e.services_unit_price),
-        "unit_price": _money(e.unit_price),
-        "material_total": _money(e.material_total),
-        "services_total": _money(e.services_total),
-        "total": _money(e.total),
+        "unit": e.unit,
+        "references": [
+            _reference_json(r, similar=r.id in result.similar_ids)
+            for r in result.references
+        ],
+        "similar_candidates": [
+            _reference_json(r, similar=True) for r in result.similar_candidates
+        ],
+        "similar_unavailable": result.similar_unavailable,
+        "material_unit_price": _decimal_text(e.material_unit_price),
+        "services_unit_price": _decimal_text(e.services_unit_price),
+        "unit_price": _decimal_text(e.unit_price),
+        "material_total": _decimal_text(e.material_total),
+        "services_total": _decimal_text(e.services_total),
+        "total": _decimal_text(e.total),
     }
 
 
@@ -447,7 +482,8 @@ class WorkspaceDraftOut(BaseModel):
     status: str
     revision: int
     # The page's OeNode[] as kept: {id, kind: group|item, description,
-    # quantity?, unit?, typed?: {material, service}, children}.
+    # quantity?, unit?, typed?: {material, service}, similar_accepted?,
+    # children}; every Item carries similar_accepted.
     tree: list[dict[str, Any]]
     created_at: datetime
     created_by: ActorOut

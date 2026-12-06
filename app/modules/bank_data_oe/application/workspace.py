@@ -149,7 +149,7 @@ def _workspace(
         Draft(
             status=row.status,
             revision=row.revision,
-            tree=row.tree,
+            tree=rules.read_tree(row.tree),
             created_at=row.created_at,
             created_by=Actor(row.created_by_account_id, row.created_by_name),
             updated_at=row.updated_at,
@@ -220,7 +220,7 @@ def _save(
         if expected_revision is None:
             raise RevisionConflict(row.revision, 0)
         require_revision(row.revision, expected_revision)
-        if row.tree == tree:
+        if rules.read_tree(row.tree) == tree:
             return row, status
         row.revision += 1
         row.tree = tree

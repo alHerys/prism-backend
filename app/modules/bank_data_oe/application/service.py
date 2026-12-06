@@ -13,9 +13,15 @@ follow a replaced or removed OE at once.
 
 Every command records its Aktivitas (module BANK) with the actor from the
 session, in the same transaction.
+
+Bantuan Estimasi matches words (DEC-030) and, when they find fewer than three
+references and the search is on, offers Acuan Mirip by meaning (DEC-031),
+counted in the price only when asked.
 """
 
+import asyncio
 import hashlib
+import logging
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -23,9 +29,10 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import delete, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, delete, func, select
+from sqlalchemy.orm import Session, aliased
 
+from app.core.database import Database
 from app.core.revisions import require_revision
 from app.modules.accounts.application.models import Account
 from app.modules.activity.application import service as activity
@@ -43,6 +50,9 @@ from ..domain import estimate as rules
 from ..domain import historical
 from ..domain.historical import HistoricalRuleError
 from ..infrastructure.tables import HistoricalOERow, HistoricalReferenceRow
+from .similar import EmbeddingFailed, SimilarSearch
+
+logger = logging.getLogger("app.bank_data_oe.similar")
 
 Source = Literal["HISTORICAL_OE", "PROCUREMENT_OE"]
 
@@ -98,6 +108,10 @@ class HistoricalReference:
     period: str
     description: str
     unit: str
+    # In `unit`; None when its document leaves it empty.
+    volume: Decimal | None
+    # Kelompok induk: the uraian of the row directly above the Item, or None.
+    group: str | None
     material: Decimal | None
     services: Decimal | None
     location: str
@@ -115,7 +129,14 @@ class Summary:
 @dataclass(frozen=True)
 class EstimateResult:
     estimate: rules.Estimate
+    # The references priced: by words, then Acuan Mirip when asked for.
     references: tuple[HistoricalReference, ...]
+    # The ids of the Acuan Mirip among them.
+    similar_ids: frozenset[str]
+    # Acuan Mirip found but not priced, waiting for "Pakai acuan mirip".
+    similar_candidates: tuple[HistoricalReference, ...]
+    # The search by meaning was needed and failed.
+    similar_unavailable: bool
 
 
 @dataclass(frozen=True)
@@ -217,6 +238,9 @@ def read_original(
 
 
 def _historical_references(db: Session, unit: str | None) -> list[HistoricalReference]:
+    """References of published OE Historis, or those with a spelling of the
+    Satuan Standar `unit` (published Satuan are trimmed already, so the Satuan
+    index does the search)."""
     query = (
         select(HistoricalReferenceRow, HistoricalOERow.original_filename)
         .join(HistoricalOERow, HistoricalOERow.id == HistoricalReferenceRow.document_id)
@@ -227,7 +251,7 @@ def _historical_references(db: Session, unit: str | None) -> list[HistoricalRefe
         )
     )
     if unit is not None:
-        query = query.where(HistoricalReferenceRow.unit == unit)
+        query = query.where(HistoricalReferenceRow.unit.in_(rules.spellings(unit)))
     return [
         HistoricalReference(
             id=str(ref.id),
@@ -239,6 +263,8 @@ def _historical_references(db: Session, unit: str | None) -> list[HistoricalRefe
             period=ref.period,
             description=ref.description,
             unit=ref.unit,
+            volume=ref.volume,
+            group=ref.parent_group,
             material=ref.unit_price_material,
             services=ref.unit_price_services,
             location=ref.location,
@@ -248,11 +274,15 @@ def _historical_references(db: Session, unit: str | None) -> list[HistoricalRefe
 
 
 def _procurement_references(db: Session, unit: str | None) -> list[HistoricalReference]:
-    """Item Pekerjaan of every current, confirmed OE Pengadaan. The Satuan is
-    trimmed as an OE Historis Satuan is (`str.strip`), so the filter runs here."""
+    """Item Pekerjaan of every current, confirmed OE Pengadaan, or those of the
+    Satuan Standar `unit`, with the uraian of their parent row in the same
+    revision as Kelompok induk. The Satuan is trimmed as an OE Historis Satuan
+    is (`str.strip`), so the filter runs here."""
+    parent = aliased(ConfirmedSpreadsheetRow)
     query = (
         select(
             ConfirmedSpreadsheetRow,
+            parent.description,
             DocumentRow.original_filename,
             DocumentRow.procurement_id,
             ProcurementRow.function_name,
@@ -262,6 +292,14 @@ def _procurement_references(db: Session, unit: str | None) -> list[HistoricalRef
         .join(
             SpreadsheetReviewRow,
             SpreadsheetReviewRow.document_id == ConfirmedSpreadsheetRow.document_id,
+        )
+        .outerjoin(
+            parent,
+            and_(
+                parent.document_id == ConfirmedSpreadsheetRow.document_id,
+                parent.revision == ConfirmedSpreadsheetRow.revision,
+                parent.row_id == ConfirmedSpreadsheetRow.parent_row_id,
+            ),
         )
         .join(DocumentRow, DocumentRow.id == ConfirmedSpreadsheetRow.document_id)
         .join(ProcurementRow, ProcurementRow.id == DocumentRow.procurement_id)
@@ -280,12 +318,18 @@ def _procurement_references(db: Session, unit: str | None) -> list[HistoricalRef
         )
     )
     found = []
-    for row, name, procurement_id, function_name, confirmed_at, sheet in db.execute(
-        query
-    ):
+    for (
+        row,
+        parent_uraian,
+        name,
+        procurement_id,
+        function_name,
+        confirmed_at,
+        sheet,
+    ) in db.execute(query):
         assert row.unit is not None and confirmed_at is not None
         satuan = row.unit.strip()
-        if not satuan or (unit is not None and satuan != unit):
+        if not satuan or (unit is not None and rules.standard_unit(satuan) != unit):
             continue
         found.append(
             HistoricalReference(
@@ -298,6 +342,8 @@ def _procurement_references(db: Session, unit: str | None) -> list[HistoricalRef
                 period=str(numbering_year(confirmed_at)),
                 description=row.description,
                 unit=satuan,
+                volume=row.volume,
+                group=historical.group_of(parent_uraian),
                 material=row.unit_price_material,
                 services=row.unit_price_services,
                 location=f"{sheet} · baris {row.source_row}",
@@ -307,8 +353,10 @@ def _procurement_references(db: Session, unit: str | None) -> list[HistoricalRef
 
 
 def references(db: Session, unit: str | None = None) -> list[HistoricalReference]:
-    """Every Referensi Historis, or those with exactly this Satuan."""
-    return _historical_references(db, unit) + _procurement_references(db, unit)
+    """Every Referensi Historis, or those whose Satuan Standar is that of
+    `unit`. Each keeps the Satuan its document writes."""
+    standard = None if unit is None else rules.standard_unit(unit)
+    return _historical_references(db, standard) + _procurement_references(db, standard)
 
 
 def summary(db: Session) -> Summary:
@@ -320,33 +368,67 @@ def summary(db: Session) -> Summary:
             )
         ).all()
     )
+    standards = {rules.standard_unit(r.unit) for r in found}
     return Summary(
         reference_count=len(found),
-        units=tuple(sorted({r.unit for r in found}, key=lambda u: (u.lower(), u))),
+        units=tuple(sorted(standards, key=lambda u: (u.lower(), u))),
         draft=statuses.get("DRAFT", 0),
         confirmed=statuses.get("CONFIRMED", 0),
         published=statuses.get("PUBLISHED", 0),
     )
 
 
-def estimate(db: Session, description: str, unit: str, quantity: str) -> EstimateResult:
-    """Bantuan Estimasi for one Item Pekerjaan. Reading only: nothing is saved."""
-    wanted = unit.strip()
-    candidates = references(db, wanted)
-    by_key = {r.id: r for r in candidates}
+def _read_references(database: Database, unit: str) -> list[HistoricalReference]:
+    """`references` in a transaction of its own, ended before any embedding."""
+    with database.transaction() as db:
+        return references(db, unit)
+
+
+async def estimate(
+    database: Database,
+    search: SimilarSearch | None,
+    description: str,
+    unit: str,
+    quantity: str,
+    *,
+    use_similar: bool = False,
+) -> EstimateResult:
+    """Bantuan Estimasi for one Item Pekerjaan, searched by the Satuan Standar
+    of `unit`. Acuan Mirip are offered, or priced with `use_similar`, while
+    `search` is on; when it fails the price stands on words alone. Reading
+    only: nothing is saved but the vectors the search keeps."""
     try:
-        result = rules.estimate(
-            [
-                rules.Reference(r.id, r.description, r.unit, r.material, r.services)
-                for r in candidates
-            ],
-            description,
-            wanted,
-            quantity,
-        )
+        rules.quantity_of(quantity)
     except rules.EstimateError as exc:
         raise BankError(exc.code) from exc
-    return EstimateResult(result, tuple(by_key[r.key] for r in result.references))
+    wanted = rules.standard_unit(unit)
+    candidates = await asyncio.to_thread(_read_references, database, wanted)
+    by_key = {r.id: r for r in candidates}
+    every = [
+        rules.Reference(r.id, r.description, r.unit, r.material, r.services)
+        for r in candidates
+    ]
+    found = rules.matching(every, description, wanted)
+    similar: list[rules.Reference] = []
+    unavailable = False
+    if search is not None:
+        taken = {r.key for r in found}
+        try:
+            similar = await search.find(
+                description, found, [r for r in every if r.key not in taken]
+            )
+        except EmbeddingFailed as exc:
+            # The code only: never the uraian.
+            logger.warning("SIMILAR_SEARCH_FAILED code=%s", exc.code)
+            unavailable = True
+    used = found + similar if use_similar else found
+    return EstimateResult(
+        estimate=rules.priced(used, wanted, quantity),
+        references=tuple(by_key[r.key] for r in used),
+        similar_ids=frozenset(r.key for r in similar),
+        similar_candidates=() if use_similar else tuple(by_key[r.key] for r in similar),
+        similar_unavailable=unavailable,
+    )
 
 
 # --- commands ---------------------------------------------------------------
@@ -570,6 +652,8 @@ def _reference_rows(row: HistoricalOERow) -> Iterable[HistoricalReferenceRow]:
             position=item.position,
             description=item.description,
             unit=item.unit,
+            volume=item.volume,
+            parent_group=item.group,
             unit_price_material=item.material,
             unit_price_services=item.services,
             function_name=row.function_name,

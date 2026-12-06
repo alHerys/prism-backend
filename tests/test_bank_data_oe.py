@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import create_app
+from tests.database import downgrade, upgrade
 from tests.stored_files import post_workbook
 from tests.test_spreadsheet_documents import SHEET, amount, xlsx
 from tests.test_spreadsheet_documents import confirm as confirm_oe
@@ -23,7 +24,16 @@ HISTORICAL = "/api/bank/historical-documents"
 YEAR = str(datetime.now(ZoneInfo("Asia/Jakarta")).year)
 
 
-def item(number, row, description, unit, material, services, parent="H:r10"):
+def item(
+    number,
+    row,
+    description,
+    unit,
+    material,
+    services,
+    parent: str | None = "H:r10",
+    volume: str | None = "1",
+):
     return {
         "id": f"H:r{row}",
         "sourceRow": row,
@@ -39,7 +49,9 @@ def item(number, row, description, unit, material, services, parent="H:r10"):
         "unit": None
         if unit is None
         else {"state": "VALUE", "value": unit, "cell": f"D{row}"},
-        "volume": amount("VALUE", "1", f"C{row}"),
+        "volume": amount("BLANK", None, f"C{row}")
+        if volume is None
+        else amount("VALUE", volume, f"C{row}"),
         "unitPrice": {
             "material": amount("BLANK", None, f"E{row}")
             if material is None
@@ -70,7 +82,9 @@ HISTORICAL_SHEET = {
             "services": amount("BLANK", None, "H10"),
         },
         item("1", 11, "Mobilisasi dan demobilisasi alat", "Ls", None, "8500000"),
-        item("2", 12, "Pengecatan tangki timbun", "m²", "40000", "50000"),
+        item(
+            "2", 12, "Pengecatan tangki timbun", "m²", "40000", "50000", volume="250.50"
+        ),
         # Without a Satuan: not a Referensi Historis.
         item("3", 13, "Keterangan pekerjaan", None, None, None),
         item("4", 14, "Galian tanah", " m³ ", "100000", None),
@@ -309,6 +323,8 @@ def test_publication_makes_one_referensi_historis_per_item_with_a_satuan(
             "services",
             "total",
             "location",
+            "volume",
+            "group",
         )
     } == {
         "source": "HISTORICAL_OE",
@@ -322,15 +338,19 @@ def test_publication_makes_one_referensi_historis_per_item_with_a_satuan(
         "services": "50000",
         "total": "90000",
         "location": "OE · B12",
+        # Volume in the reference's own Satuan; the uraian of the Kelompok above it.
+        "volume": "250.5",
+        "group": "PEKERJAAN PERSIAPAN",
     }
     # An empty price stays empty in the reference.
     mobilisation = estimate(second, "mobilisasi", "Ls")["references"][0]
     assert (mobilisation["material"], mobilisation["services"]) == (None, "8500000")
 
     summary = second.get("/api/bank/summary").json()
+    # The Satuan Standar of `Ls` is `ls`.
     assert summary == {
         "reference_count": 3,
-        "units": ["Ls", "m²", "m³"],
+        "units": ["ls", "m²", "m³"],
         "documents": {"draft": 0, "confirmed": 0, "published": 1},
     }
     entry = latest_activity(second)
@@ -341,6 +361,75 @@ def test_publication_makes_one_referensi_historis_per_item_with_a_satuan(
     )
     again = publish(first, published, published["revision"])
     assert (again.status_code, code(again)) == (409, "ALREADY_PUBLISHED")
+
+
+def publish_sheet(client, sheet, marker="lain", filename="OE-2025.xlsx"):
+    document = upload(client, marker=marker, sheet=sheet, filename=filename).json()
+    metadata(client, document, 1, "IT Kalimantan", "2025")
+    confirm(client, document, 2)
+    assert publish(client, document, 3).status_code == 200
+
+
+def ungrouped_sheet():
+    sheet = copy.deepcopy(HISTORICAL_SHEET)
+    sheet["rows"] = [
+        {**sheet["rows"][0], "description": "  "},
+        # Under a Kelompok whose uraian is blank, its Volume left empty.
+        item("1", 11, "Sewa genset harian", "unit", "100", None, volume=None),
+        # Outside any Kelompok.
+        item("2", 12, "Sewa genset bulanan", "unit", "200", None, parent=None),
+    ]
+    return sheet
+
+
+def test_the_kelompok_induk_is_shown_but_never_matched(first, published):
+    # "Persiapan" is only in the Kelompok induk "PEKERJAAN PERSIAPAN".
+    assert estimate(first, "persiapan", "m²")["references"] == []
+    assert estimate(first, "pekerjaan pengecatan", "m²")["references"] == []
+    [reference] = estimate(first, "pengecatan", "m²")["references"]
+    assert reference["group"] == "PEKERJAAN PERSIAPAN"
+
+
+def test_a_reference_without_volume_or_kelompok_induk_has_them_empty(
+    first, procurement
+):
+    publish_sheet(first, ungrouped_sheet())
+    oe_sheet = copy.deepcopy(SHEET)
+    del oe_sheet["rows"][1]["parentId"]
+    oe_sheet["rows"][1].update(
+        level=0,
+        description="Sewa genset mingguan",
+        unit={"state": "VALUE", "value": "unit", "cell": "D11"},
+        volume=amount("BLANK", None, "C11"),
+    )
+    oe = upload_oe(first, procurement["id"], sheet=oe_sheet).json()
+    fix = {"row_id": "RAB:r12", "field": "material", "value": "300000"}
+    assert confirm_oe(first, oe, 1, [fix]).status_code == 200
+
+    found = estimate(first, "sewa genset", "unit")["references"]
+    assert [(r["description"], r["volume"], r["group"]) for r in found] == [
+        ("Sewa genset harian", None, None),
+        ("Sewa genset bulanan", "1", None),
+        ("Sewa genset mingguan", None, None),
+    ]
+
+
+def test_references_published_before_they_kept_volume_and_kelompok_induk_get_them(
+    first, published, migrated_database_url
+):
+    publish_sheet(first, ungrouped_sheet())
+    # Back to the schema they were published under, then migrated as a deploy
+    # does: both come from each OE Historis as read, without reading it again.
+    downgrade(migrated_database_url, "0017")
+    upgrade(migrated_database_url)
+
+    [painting] = estimate(first, "pengecatan", "m²")["references"]
+    assert (painting["volume"], painting["group"]) == ("250.5", "PEKERJAAN PERSIAPAN")
+    found = estimate(first, "sewa genset", "unit")["references"]
+    assert [(r["description"], r["volume"], r["group"]) for r in found] == [
+        ("Sewa genset harian", None, None),
+        ("Sewa genset bulanan", "1", None),
+    ]
 
 
 def test_changing_fungsi_or_periode_takes_the_references_out_until_published_again(
@@ -391,10 +480,52 @@ def test_bantuan_estimasi_takes_the_middle_value_of_material_and_of_jasa(
     assert found["total"] == "800000"
 
 
+def test_bantuan_estimasi_uses_every_spelling_of_the_satuan_standar(
+    first, published, procurement
+):
+    other = copy.deepcopy(HISTORICAL_SHEET)
+    other["rows"][2] = item("2", 12, "Pengecatan tangki timbun", "M2", "60000", "50000")
+    second_doc = upload(
+        first, marker="2025", sheet=other, filename="OE-2025.xlsx"
+    ).json()
+    metadata(first, second_doc, 1, "IT Kalimantan", "2025")
+    confirm(first, second_doc, 2)
+    assert publish(first, second_doc, 3).status_code == 200
+
+    found = estimate(first, "pengecatan tangki", " m2 ", "2")
+    assert found["unit"] == "m²"
+    # Each reference keeps the Satuan its document writes.
+    assert [(r["document_name"], r["unit"]) for r in found["references"]] == [
+        ("OE-2025.xlsx", "M2"),
+        ("OE-Historis-2024.xlsx", "m²"),
+    ]
+    # Material 40000 and 60000; Jasa 50000 twice.
+    assert (found["unit_price"], found["total"]) == ("100000", "200000")
+
+    # An OE Pengadaan follows the same rule: its `ls` and the OE Historis `Ls`.
+    oe = upload_oe(first, procurement["id"]).json()
+    fix = {"row_id": "RAB:r12", "field": "material", "value": "300000"}
+    assert confirm_oe(first, oe, 1, [fix]).status_code == 200
+    mobilisation = estimate(first, "mobilisasi", "LS")
+    assert mobilisation["unit"] == "ls"
+    assert [(r["document_name"], r["unit"]) for r in mobilisation["references"]] == [
+        ("OE-2025.xlsx", "Ls"),
+        ("OE-Historis-2024.xlsx", "Ls"),
+        ("OE.xlsx", "ls"),
+    ]
+
+    summary = first.get("/api/bank/summary").json()
+    assert (summary["reference_count"], summary["units"]) == (7, ["ls", "m²", "m³"])
+
+
 def test_bantuan_estimasi_without_a_matching_reference_has_no_price(first, published):
     found = estimate(first, "pengecatan", "m")
     assert found == {
+        "unit": "m",
         "references": [],
+        # External AI is off here: no Acuan Mirip, and no flag.
+        "similar_candidates": [],
+        "similar_unavailable": False,
         "material_unit_price": None,
         "services_unit_price": None,
         "unit_price": None,
@@ -431,7 +562,9 @@ def references_of(client, document_id):
 def test_a_confirmed_oe_pengadaan_enters_bank_data_oe_without_a_draft(
     first, procurement
 ):
-    oe = upload_oe(first, procurement["id"]).json()
+    sheet = copy.deepcopy(SHEET)
+    sheet["rows"][1]["volume"] = amount("VALUE", "12.50", "C11")
+    oe = upload_oe(first, procurement["id"], sheet=sheet).json()
     # Not confirmed yet: not in Bank Data OE.
     assert references_of(first, oe["id"]) == []
     fix = {"row_id": "RAB:r12", "field": "material", "value": "300000"}
@@ -448,10 +581,14 @@ def test_a_confirmed_oe_pengadaan_enters_bank_data_oe_without_a_draft(
         "period": YEAR,
         "description": "Mobilisasi alat",
         "unit": "ls",
+        # From the confirmed row and its parent row.
+        "volume": "12.5",
+        "group": "PEKERJAAN PERSIAPAN",
         "material": "1000000",
         "services": "250000.5",
         "total": "1250000.5",
         "location": "RAB · baris 11",
+        "similar": False,
     }
     summary = first.get("/api/bank/summary").json()
     assert (summary["reference_count"], summary["units"]) == (1, ["ls"])

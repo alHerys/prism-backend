@@ -75,6 +75,20 @@ def build_extraction(
     )
 
 
+def select_embedding_client(settings: Settings) -> GeminiProvider:
+    """Gemini with the embedding model, for Acuan Mirip (DEC-031), with the
+    time limits and retries of Form A5. Nothing is sent unless the search is
+    on (`bank_data_oe.infrastructure.embeddings.build_similar_search`)."""
+    return GeminiProvider(
+        settings.gemini_api_key.get_secret_value(),
+        settings.embedding_model,
+        attempt_seconds=settings.gemini_attempt_seconds,
+        deadline_seconds=settings.gemini_deadline_seconds,
+        max_attempts=settings.gemini_max_attempts,
+        concurrency=settings.gemini_concurrency,
+    )
+
+
 def select_spreadsheet_client(settings: Settings) -> GeminiProvider:
     """Gemini with the spreadsheet model. Nothing is sent unless the reader is
     allowed to (`extraction_external_allowed`)."""
