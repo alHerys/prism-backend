@@ -616,8 +616,13 @@ counts what was sent.
 
 One Draft OE per Pengadaan, kept on the server (DEC-027). The tree is the
 page's `OeNode[]`: `{id, kind: "group"|"item", description, quantity?, unit?,
-typed?: {material, service}, children}`, Kelompok only at the top and Item
-Pekerjaan only inside a Kelompok; numbers, prices and sums are not kept.
+typed?: {material, service}, similar_accepted?, children}`, Kelompok only at the
+top and Item Pekerjaan only inside a Kelompok; numbers, prices and sums are not
+kept. `similar_accepted` (Items only; on a Kelompok `422 INVALID_TREE`) is
+"Pakai acuan mirip": sent `true`, `false`, `null` or left out (not used), and
+kept as sent; the page turns it off when an Item's uraian or Satuan Standar
+changes. Every Item read back carries a boolean, `false` for a Draft kept
+before it existed.
 
 | Route | Answer |
 | --- | --- |

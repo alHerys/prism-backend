@@ -482,7 +482,8 @@ class WorkspaceDraftOut(BaseModel):
     status: str
     revision: int
     # The page's OeNode[] as kept: {id, kind: group|item, description,
-    # quantity?, unit?, typed?: {material, service}, children}.
+    # quantity?, unit?, typed?: {material, service}, similar_accepted?,
+    # children}; every Item carries similar_accepted.
     tree: list[dict[str, Any]]
     created_at: datetime
     created_by: ActorOut

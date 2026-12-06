@@ -8,9 +8,11 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 
 from app.core.config import Settings
 from app.main import create_app
+from app.modules.bank_data_oe.infrastructure.tables import OEWorkspaceDraftRow
 from tests.stored_files import post_workbook
 from tests.test_bank_data_oe import estimate, item
 from tests.test_spreadsheet_documents import amount, xlsx
@@ -60,7 +62,9 @@ def group(node_id, description, *children):
     }
 
 
-def work(node_id, description, quantity, unit, typed=None):
+def work(node_id, description, quantity, unit, typed=None, similar_accepted=None):
+    """An Item; `similar_accepted` None leaves the flag out, as the page does
+    for an Item without Pakai acuan mirip."""
     node = {
         "id": node_id,
         "kind": "item",
@@ -71,14 +75,17 @@ def work(node_id, description, quantity, unit, typed=None):
     }
     if typed is not None:
         node["typed"] = typed
+    if similar_accepted is not None:
+        node["similar_accepted"] = similar_accepted
     return node
 
 
+# As kept: every Item carries Pakai acuan mirip, here not used.
 TREE = [
     group(
         "g1",
         "Pekerjaan persiapan",
-        work("i1", "Mobilisasi alat", "1", "Ls"),
+        work("i1", "Mobilisasi alat", "1", "Ls", similar_accepted=False),
         group(
             "g2",
             "Pengecatan",
@@ -91,6 +98,7 @@ TREE = [
                     "material": "20000",
                     "service": "40000",
                 },
+                similar_accepted=False,
             ),
         ),
     )
@@ -284,6 +292,15 @@ def test_colliding_saves_are_refused_as_a_revision_conflict(
             "INVALID_VALUE",
         ),
         ([{**group("g1", "A"), "number": "I"}], "INVALID_TREE"),
+        (
+            [group("g1", "A", work("i1", "M", "1", "Ls", similar_accepted="true"))],
+            "INVALID_TREE",
+        ),
+        (
+            [group("g1", "A", work("i1", "M", "1", "Ls", similar_accepted=1))],
+            "INVALID_TREE",
+        ),
+        ([{**group("g1", "A"), "similar_accepted": False}], "INVALID_TREE"),
     ],
 )
 def test_a_tree_against_the_rules_is_refused(first, procurement, tree, expected):
@@ -328,6 +345,86 @@ def test_deleting_the_draft_leaves_belum_ada_and_is_recorded(
     # A new Draft starts from nothing.
     fresh = save(first, procurement["id"], TREE)
     assert fresh.json()["draft"]["revision"] == 1
+
+
+# --- Pakai acuan mirip ----------------------------------------------------------
+
+
+def piping(valve_accepted=None, pipe_accepted=None, valve="Katup gerbang 6 inci"):
+    return [
+        group(
+            "g1",
+            "Perpipaan",
+            work("i1", valve, "2", "bh", similar_accepted=valve_accepted),
+            work("i2", "Pipa 4 inch", "10", "m", similar_accepted=pipe_accepted),
+        )
+    ]
+
+
+def test_pakai_acuan_mirip_of_an_item_is_kept_and_read_again(
+    first, second, procurement
+):
+    saved = save(first, procurement["id"], piping(valve_accepted=True))
+    assert saved.status_code == 200, saved.text
+    # Every Item carries the flag; one sent without it has not used it.
+    kept = piping(valve_accepted=True, pipe_accepted=False)
+    assert saved.json()["draft"]["tree"] == kept
+    assert second.get(workspace_path(procurement["id"])).json()["draft"]["tree"] == kept
+
+
+def test_a_draft_saved_before_the_flag_reads_it_as_not_used(
+    first, procurement, database
+):
+    save(first, procurement["id"], piping())
+    # The tree as kept before Items carried the flag.
+    with database.transaction() as db:
+        db.execute(
+            update(OEWorkspaceDraftRow)
+            .where(OEWorkspaceDraftRow.procurement_id == uuid.UUID(procurement["id"]))
+            .values(tree=piping())
+        )
+    kept = piping(valve_accepted=False, pipe_accepted=False)
+    found = first.get(workspace_path(procurement["id"])).json()["draft"]
+    assert found["tree"] == kept
+    # Saved back as the page read it, nothing changed.
+    again = save(first, procurement["id"], kept, revision=1)
+    assert again.json()["draft"]["revision"] == 1
+
+
+def test_pakai_acuan_mirip_undone_when_the_uraian_changes_stays_undone(
+    first, procurement
+):
+    """The page turns the flag off when the uraian or Satuan Standar changes
+    and sends the Item without it."""
+    save(first, procurement["id"], piping(valve_accepted=True))
+    changed = save(
+        first, procurement["id"], piping(valve="Gate valve 6 inci"), revision=1
+    )
+    kept = piping(valve_accepted=False, pipe_accepted=False, valve="Gate valve 6 inci")
+    assert changed.json()["draft"]["tree"] == kept
+    assert first.get(workspace_path(procurement["id"])).json()["draft"]["tree"] == kept
+
+
+def test_pakai_acuan_mirip_pressed_again_for_a_new_uraian_is_kept(first, procurement):
+    """Pressed and saved, the uraian changed, and pressed again for the new
+    uraian before Simpan draft: kept as the page sends it."""
+    save(first, procurement["id"], piping(valve_accepted=True))
+    saved = save(
+        first,
+        procurement["id"],
+        piping(valve_accepted=True, valve="Gate valve 6 inci"),
+        revision=1,
+    )
+    kept = piping(valve_accepted=True, pipe_accepted=False, valve="Gate valve 6 inci")
+    assert saved.json()["draft"]["tree"] == kept
+    assert first.get(workspace_path(procurement["id"])).json()["draft"]["tree"] == kept
+
+
+def painting_wall():
+    """TREE with Pakai acuan mirip on the painting Item."""
+    tree = copy.deepcopy(TREE)
+    tree[0]["children"][1]["children"][0]["similar_accepted"] = True
+    return tree
 
 
 # --- OE uploaded and OE closed while Draft ------------------------------------
@@ -429,6 +526,19 @@ def test_selesaikan_oe_installs_the_confirmed_oe_pengadaan_in_bank_data_oe(
         assert (refused.status_code, code(refused)) == (409, "OE_DONE")
     # The OE Pengadaan it became may still be replaced: Selesai stays until then.
     assert second.get(workspace_path(procurement["id"])).json() == body
+
+
+def test_selesaikan_oe_keeps_pakai_acuan_mirip_and_the_harga_as_sent(
+    first, procurement
+):
+    tree = painting_wall()
+    save(first, procurement["id"], tree)
+    finished = finish(first, procurement["id"], 1, tree=tree)
+    assert finished.status_code == 200, finished.text
+    draft = finished.json()["draft"]
+    assert draft["prices"] == PRICES
+    assert draft["tree"] == tree
+    assert first.get(workspace_path(procurement["id"])).json()["draft"] == draft
 
 
 def test_selesaikan_oe_saves_the_tree_first_even_without_an_earlier_draft(

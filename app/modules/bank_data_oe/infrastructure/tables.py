@@ -190,7 +190,8 @@ class OEWorkspaceDraftRow(Base):
         ForeignKey("procurements.id", ondelete="RESTRICT"), primary_key=True
     )
     status: Mapped[str] = mapped_column(String(16))
-    # The page's OeNode[]: Kelompok and Item Pekerjaan with typed harga only.
+    # The page's OeNode[]: Kelompok and Item Pekerjaan with typed harga and
+    # Pakai acuan mirip only.
     tree: Mapped[list[Any]] = mapped_column(JSONB)
     revision: Mapped[int] = mapped_column(Integer)
     created_by_account_id: Mapped[uuid.UUID] = mapped_column(
