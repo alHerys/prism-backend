@@ -24,7 +24,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -658,17 +658,29 @@ def get_evaluation(
     return _evaluation(db, row)
 
 
+ExportKind = Literal["EXCEL", "BERITA_ACARA"]
+
+_EXPORT_SUMMARIES: dict[ExportKind, str] = {
+    "EXCEL": "Laporan Excel dibuat",
+    "BERITA_ACARA": "Berita Acara dibuat",
+}
+
+
 def record_export(
-    db: Session, account: Account, procurement_id: uuid.UUID, evaluation_id: uuid.UUID
+    db: Session,
+    account: Account,
+    procurement_id: uuid.UUID,
+    evaluation_id: uuid.UUID,
+    kind: ExportKind,
 ) -> None:
-    """The report is made in the browser from the saved result; this notes it."""
+    """The file is made in the browser from the saved result; this notes it."""
     get_evaluation(db, procurement_id, evaluation_id)
     activity.record(
         db,
         account,
         module="HEA",
         type="EXPORTED",
-        summary="Laporan Excel dibuat",
+        summary=_EXPORT_SUMMARIES[kind],
         procurement_id=procurement_id,
         snapshot_id=evaluation_id,
     )

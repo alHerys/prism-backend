@@ -250,13 +250,21 @@ def read_evaluation(
     return evaluation_json(stored.get_evaluation(db, procurement_id, evaluation_id))
 
 
+class ExportIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: stored.ExportKind = "EXCEL"
+
+
 @router.post(EVALUATIONS + "/{evaluation_id}/exports", status_code=204)
 def record_export(
     procurement_id: uuid.UUID,
     evaluation_id: uuid.UUID,
     db: SessionDep,
     account: CurrentAccount,
+    body: ExportIn | None = None,
 ) -> Response:
-    """Notes that a report was made in the browser from this result."""
-    stored.record_export(db, account, procurement_id, evaluation_id)
+    """Notes that a file was made in the browser from this result: the Excel
+    report (default, also without a body) or the Berita Acara."""
+    kind = (body or ExportIn()).kind
+    stored.record_export(db, account, procurement_id, evaluation_id, kind)
     return Response(status_code=204)
