@@ -782,7 +782,7 @@ a saved result changes when a Form A5 or the Preferensi are corrected later.
 | `POST /api/procurements/{id}/hea/evaluations` `{expected_preferences_revision, documents: [{document_id, expected_revision}]}` | `201` a new Hasil Evaluasi; `200` the latest one when the inputs are the same |
 | `GET /api/hea/evaluations`, `GET /api/procurements/{id}/hea/evaluations` | `{items}`, newest first |
 | `GET /api/procurements/{id}/hea/evaluations/{evaluation_id}` | One Hasil Evaluasi |
-| `POST /api/procurements/{id}/hea/evaluations/{evaluation_id}/exports` | `204`; records Aktivitas `EXPORTED` (the report is made in the browser) |
+| `POST /api/procurements/{id}/hea/evaluations/{evaluation_id}/exports`, optional `{kind}`, `EXCEL` or `BERITA_ACARA` | `204`; records Aktivitas `EXPORTED`, "Laporan Excel dibuat" (no body or `EXCEL`) or "Berita Acara dibuat" (the file is made in the browser) |
 
 A Hasil Evaluasi is `{id, procurement_id, status: COMPLETE|PARTIAL, created_at,
 created_by, results, snapshot}`; each result carries `vendor_id, vendor_name,

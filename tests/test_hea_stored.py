@@ -501,6 +501,56 @@ def test_an_export_is_noted_as_aktivitas(first, second, procurement, two):
     assert (missing.status_code, code(missing)) == (404, "EVALUATION_NOT_FOUND")
 
 
+def test_the_kind_of_download_names_the_aktivitas(first, second, procurement, two):
+    prefs = preferences(first, procurement, 0, "0.25", "0.075")
+    result = evaluate(first, procurement, prefs["revision"], selection(*two)).json()
+    exports = f"/api/procurements/{procurement}/hea/evaluations/{result['id']}/exports"
+
+    for body in ({}, {"kind": "EXCEL"}):
+        assert first.post(exports, json=body).status_code == 204
+        latest = activities(first)[0]
+        assert (latest["type"], latest["summary"]) == (
+            "EXPORTED",
+            "Laporan Excel dibuat",
+        ), body
+
+    assert second.post(exports, json={"kind": "BERITA_ACARA"}).status_code == 204
+    latest = activities(first)[0]
+    assert (latest["module"], latest["type"], latest["summary"]) == (
+        "HEA",
+        "EXPORTED",
+        "Berita Acara dibuat",
+    )
+    assert latest["actor"]["name"] == "Raka Evaluator"
+    assert latest["procurement_id"] == procurement
+    assert latest["snapshot_id"] == result["id"]
+
+    before = len(activities(first))
+    for body in ({"kind": "PDF"}, {"kind": "berita_acara"}, {"kind": None}):
+        rejected = first.post(exports, json=body)
+        assert (rejected.status_code, code(rejected)) == (
+            422,
+            "REQUEST_VALIDATION_FAILED",
+        ), body
+        assert rejected.json()["error"]["issues"][0]["field"] == "body.kind"
+    unknown = first.post(exports, json={"kind": "EXCEL", "actor": "Orang Lain"})
+    assert unknown.status_code == 422
+    assert len(activities(first)) == before
+
+    missing = second.post(
+        f"/api/procurements/{procurement}/hea/evaluations/"
+        "00000000-0000-0000-0000-000000000000/exports",
+        json={"kind": "BERITA_ACARA"},
+    )
+    assert (missing.status_code, code(missing)) == (404, "EVALUATION_NOT_FOUND")
+    elsewhere = second.post(
+        "/api/procurements/00000000-0000-0000-0000-000000000000/hea/evaluations/"
+        f"{result['id']}/exports",
+        json={"kind": "BERITA_ACARA"},
+    )
+    assert (elsewhere.status_code, code(elsewhere)) == (404, "PROCUREMENT_NOT_FOUND")
+
+
 def test_a_request_may_not_name_its_actor(first, procurement, two):
     prefs = preferences(first, procurement, 0, "0.25", "0.075")
     response = first.post(
@@ -521,6 +571,11 @@ def test_hea_routes_need_a_session(application, procurement):
             ("GET", "/api/hea/evaluations"),
             ("GET", f"/api/procurements/{procurement}/hea/preferences"),
             ("POST", f"/api/procurements/{procurement}/hea/evaluations"),
+            (
+                "POST",
+                f"/api/procurements/{procurement}/hea/evaluations/"
+                "00000000-0000-0000-0000-000000000000/exports",
+            ),
         ):
             response = anonymous.request(method, url, json={})
             assert response.status_code == 401, url

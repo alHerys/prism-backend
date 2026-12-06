@@ -88,6 +88,7 @@ def install_error_handlers(application: FastAPI) -> None:
             "category",
             "oe_unit_price",
             "bid_unit_price",
+            "kind",
         }
         issues = []
         for error in exc.errors():
