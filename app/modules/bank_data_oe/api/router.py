@@ -62,7 +62,7 @@ router = APIRouter(
 Revision = Annotated[int, Field(strict=True, ge=1)]
 
 
-def _money(value: Decimal | None) -> str | None:
+def _decimal_text(value: Decimal | None) -> str | None:
     return None if value is None else plain(value)
 
 
@@ -161,8 +161,8 @@ def _detail(db, document_id: uuid.UUID) -> dict:
             {
                 "description": item.description,
                 "unit": item.unit,
-                "material": _money(item.material),
-                "services": _money(item.services),
+                "material": _decimal_text(item.material),
+                "services": _decimal_text(item.services),
                 "location": item.location,
                 "checks": [
                     {"code": code, "reason": reason} for code, reason in item.checks
@@ -367,6 +367,10 @@ class ReferenceOut(BaseModel):
     period: str
     description: str
     unit: str
+    # Decimal text in `unit`, or null.
+    volume: str | None
+    # Kelompok induk: the uraian of the row directly above the Item, or null.
+    group: str | None
     material: str | None
     services: str | None
     # Harga Satuan per Satuan: Material + Jasa, an empty price counted as 0.
@@ -385,8 +389,10 @@ def _reference_json(ref: service.HistoricalReference) -> dict:
         "period": ref.period,
         "description": ref.description,
         "unit": ref.unit,
-        "material": _money(ref.material),
-        "services": _money(ref.services),
+        "volume": _decimal_text(ref.volume),
+        "group": ref.group,
+        "material": _decimal_text(ref.material),
+        "services": _decimal_text(ref.services),
         "total": plain(unit_total(ref.material, ref.services)),
         "location": ref.location,
     }
@@ -422,12 +428,12 @@ def estimate(body: EstimateIn, db: SessionDep) -> dict:
     return {
         "unit": e.unit,
         "references": [_reference_json(r) for r in result.references],
-        "material_unit_price": _money(e.material_unit_price),
-        "services_unit_price": _money(e.services_unit_price),
-        "unit_price": _money(e.unit_price),
-        "material_total": _money(e.material_total),
-        "services_total": _money(e.services_total),
-        "total": _money(e.total),
+        "material_unit_price": _decimal_text(e.material_unit_price),
+        "services_unit_price": _decimal_text(e.services_unit_price),
+        "unit_price": _decimal_text(e.unit_price),
+        "material_total": _decimal_text(e.material_total),
+        "services_total": _decimal_text(e.services_total),
+        "total": _decimal_text(e.total),
     }
 
 

@@ -23,8 +23,8 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import delete, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, delete, func, select
+from sqlalchemy.orm import Session, aliased
 
 from app.core.revisions import require_revision
 from app.modules.accounts.application.models import Account
@@ -98,6 +98,10 @@ class HistoricalReference:
     period: str
     description: str
     unit: str
+    # In `unit`; None when its document leaves it empty.
+    volume: Decimal | None
+    # Kelompok induk: the uraian of the row directly above the Item, or None.
+    group: str | None
     material: Decimal | None
     services: Decimal | None
     location: str
@@ -242,6 +246,8 @@ def _historical_references(db: Session, unit: str | None) -> list[HistoricalRefe
             period=ref.period,
             description=ref.description,
             unit=ref.unit,
+            volume=ref.volume,
+            group=ref.parent_group,
             material=ref.unit_price_material,
             services=ref.unit_price_services,
             location=ref.location,
@@ -252,11 +258,14 @@ def _historical_references(db: Session, unit: str | None) -> list[HistoricalRefe
 
 def _procurement_references(db: Session, unit: str | None) -> list[HistoricalReference]:
     """Item Pekerjaan of every current, confirmed OE Pengadaan, or those of the
-    Satuan Standar `unit`. The Satuan is trimmed as an OE Historis Satuan is
-    (`str.strip`), so the filter runs here."""
+    Satuan Standar `unit`, with the uraian of their parent row in the same
+    revision as Kelompok induk. The Satuan is trimmed as an OE Historis Satuan
+    is (`str.strip`), so the filter runs here."""
+    parent = aliased(ConfirmedSpreadsheetRow)
     query = (
         select(
             ConfirmedSpreadsheetRow,
+            parent.description,
             DocumentRow.original_filename,
             DocumentRow.procurement_id,
             ProcurementRow.function_name,
@@ -266,6 +275,14 @@ def _procurement_references(db: Session, unit: str | None) -> list[HistoricalRef
         .join(
             SpreadsheetReviewRow,
             SpreadsheetReviewRow.document_id == ConfirmedSpreadsheetRow.document_id,
+        )
+        .outerjoin(
+            parent,
+            and_(
+                parent.document_id == ConfirmedSpreadsheetRow.document_id,
+                parent.revision == ConfirmedSpreadsheetRow.revision,
+                parent.row_id == ConfirmedSpreadsheetRow.parent_row_id,
+            ),
         )
         .join(DocumentRow, DocumentRow.id == ConfirmedSpreadsheetRow.document_id)
         .join(ProcurementRow, ProcurementRow.id == DocumentRow.procurement_id)
@@ -284,9 +301,15 @@ def _procurement_references(db: Session, unit: str | None) -> list[HistoricalRef
         )
     )
     found = []
-    for row, name, procurement_id, function_name, confirmed_at, sheet in db.execute(
-        query
-    ):
+    for (
+        row,
+        parent_uraian,
+        name,
+        procurement_id,
+        function_name,
+        confirmed_at,
+        sheet,
+    ) in db.execute(query):
         assert row.unit is not None and confirmed_at is not None
         satuan = row.unit.strip()
         if not satuan or (unit is not None and rules.standard_unit(satuan) != unit):
@@ -302,6 +325,8 @@ def _procurement_references(db: Session, unit: str | None) -> list[HistoricalRef
                 period=str(numbering_year(confirmed_at)),
                 description=row.description,
                 unit=satuan,
+                volume=row.volume,
+                group=historical.group_of(parent_uraian),
                 material=row.unit_price_material,
                 services=row.unit_price_services,
                 location=f"{sheet} · baris {row.source_row}",
@@ -578,6 +603,8 @@ def _reference_rows(row: HistoricalOERow) -> Iterable[HistoricalReferenceRow]:
             position=item.position,
             description=item.description,
             unit=item.unit,
+            volume=item.volume,
+            parent_group=item.group,
             unit_price_material=item.material,
             unit_price_services=item.services,
             function_name=row.function_name,

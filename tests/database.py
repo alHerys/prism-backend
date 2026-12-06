@@ -1,4 +1,5 @@
 """Test database: a separate PostgreSQL database, migrated once, wiped per test.
+A migration test may take it back to an earlier revision and up again.
 
 The URL comes from PRISM_TEST_DATABASE_URL (environment or the backend `.env`).
 Its database name must end in `_test`, so a test run can never wipe real data.
@@ -6,7 +7,7 @@ Its database name must end in `_test`, so a test run can never wipe real data.
 
 import os
 import uuid
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
 
 import pytest
@@ -67,17 +68,36 @@ def _create_database_if_missing(url: str) -> None:
         server.dispose()
 
 
+def _run_alembic(url: str, run: Callable[[Config], None]) -> None:
+    engine = create_engine(url)
+    try:
+        with engine.begin() as connection:
+            config = Config(str(BACKEND_ROOT / "alembic.ini"))
+            config.attributes["connection"] = connection
+            run(config)
+    finally:
+        engine.dispose()
+
+
+def downgrade(url: str, revision: str) -> None:
+    """Takes the test database back to `revision`, as an older deploy left it."""
+    _run_alembic(url, lambda config: command.downgrade(config, revision))
+
+
+def upgrade(url: str) -> None:
+    """Runs every migration not run yet, as a deploy does."""
+    _run_alembic(url, lambda config: command.upgrade(config, "head"))
+
+
 def migrate_from_scratch(url: str) -> None:
     engine = create_engine(url)
     try:
         with engine.begin() as connection:
             connection.execute(text("DROP SCHEMA public CASCADE"))
             connection.execute(text("CREATE SCHEMA public"))
-            config = Config(str(BACKEND_ROOT / "alembic.ini"))
-            config.attributes["connection"] = connection
-            command.upgrade(config, "head")
     finally:
         engine.dispose()
+    upgrade(url)
 
 
 @pytest.fixture(scope="session")

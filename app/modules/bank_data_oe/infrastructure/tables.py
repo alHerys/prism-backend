@@ -123,7 +123,7 @@ class HistoricalOERow(Base):
 class HistoricalReferenceRow(Base):
     """One Referensi Historis of a published OE Historis, with the Fungsi and
     periode it was published with. Prices are NULL when the file leaves them
-    empty."""
+    empty. Copied from the table as read when published."""
 
     __tablename__ = "historical_references"
     __table_args__ = (
@@ -132,7 +132,7 @@ class HistoricalReferenceRow(Base):
         ),
         CheckConstraint("position >= 0", name="position"),
         CheckConstraint(
-            "unit_price_material >= 0 AND unit_price_services >= 0",
+            "unit_price_material >= 0 AND unit_price_services >= 0 AND volume >= 0",
             name="nonnegative",
         ),
     )
@@ -145,6 +145,11 @@ class HistoricalReferenceRow(Base):
     position: Mapped[int] = mapped_column(Integer)
     description: Mapped[str] = mapped_column(Text)
     unit: Mapped[str] = mapped_column(String(1000), index=True)
+    # In `unit`; NULL when the file leaves it empty.
+    volume: Mapped[Decimal | None] = mapped_column(Numeric)
+    # Kelompok induk: the uraian of the Item's parent row, NULL without one.
+    # Shown with the reference, never matched.
+    parent_group: Mapped[str | None] = mapped_column(Text)
     unit_price_material: Mapped[Decimal | None] = mapped_column(Numeric)
     unit_price_services: Mapped[Decimal | None] = mapped_column(Numeric)
     function_name: Mapped[str] = mapped_column(String(100))

@@ -554,9 +554,14 @@ acknowledged, uploaded_at, uploaded_by, updated_at, updated_by, confirmed_at,
 confirmed_by, published_at, published_by}`; `status` is `DRAFT`, `CONFIRMED` or
 `PUBLISHED`, and the Fungsi starts as the one the kop names exactly, if any. A
 reference is `{id, source, document_id, document_name, procurement_id,
-function_name, period, description, unit, material, services, total,
-location}`, `source` `HISTORICAL_OE` or `PROCUREMENT_OE`, `total` the Harga
-Satuan Material + Jasa.
+function_name, period, description, unit, volume, group, material, services,
+total, location}`, `source` `HISTORICAL_OE` or `PROCUREMENT_OE`, `volume` the
+Item's Volume in its own `unit` (decimal text or `null`), `group` its
+Kelompok induk (the uraian of the row directly above it, `null` without one or
+when blank; shown, never matched), `total` the Harga Satuan Material + Jasa.
+An OE Historis copies Volume and Kelompok induk from its table as read when
+published (migration 0018 filled those published before); an OE Pengadaan
+reads them from its confirmed rows.
 
 The confirmed OE of every Pengadaan is in Bank Data OE without a Draft: its
 Item Pekerjaan with a Satuan, the Pengadaan's Fungsi, and the year (WIB) it was
@@ -799,7 +804,8 @@ docker compose up -d db
 
 Tests use a separate PostgreSQL database (`PRISM_TEST_DATABASE_URL`). The suite
 creates it when missing, rebuilds it from the migrations once per run, and empties
-every table around each database test. Tests use synthetic data only and call no
+every table around each database test. A migration test may take it back one
+revision and up again, as a deploy runs the new migration over older data. Tests use synthetic data only and call no
 external provider. Local environments, secrets, runtime files, and caches are
 excluded from Git.
 
