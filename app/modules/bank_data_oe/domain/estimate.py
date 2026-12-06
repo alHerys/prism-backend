@@ -137,9 +137,17 @@ def quantity_of(text: str) -> Decimal:
 def estimate(
     references: Iterable[Reference], description: str, unit: str, quantity: str
 ) -> Estimate:
+    """Bantuan Estimasi from the references whose words match."""
+    standard = standard_unit(unit)
+    return priced(matching(references, description, standard), standard, quantity)
+
+
+def priced(found: Sequence[Reference], unit: str, quantity: str) -> Estimate:
+    """The Harga Satuan acuan and totals of `found`, references of the Satuan
+    Standar `unit`: those words matched, with any Acuan Mirip used."""
     amount = quantity_of(quantity)
     standard = standard_unit(unit)
-    found = tuple(matching(references, description, standard))
+    found = tuple(found)
     if not found:
         return Estimate(
             unit=standard,

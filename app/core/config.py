@@ -7,6 +7,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 # Stable Gemini Flash with PDF input (see app.modules.extraction.providers.gemini).
 GEMINI_DEFAULT_MODEL = "gemini-3.8-flash"
+# Gemini text embeddings for Acuan Mirip (DEC-031).
+EMBEDDING_DEFAULT_MODEL = "gemini-embedding-001"
 # Rows of one spreadsheet sheet that one request to the AI takes.
 SPREADSHEET_PART_ROWS = 200
 
@@ -52,6 +54,12 @@ class Settings(BaseSettings):
     # Readings are kept so that the same file is read once. One that no
     # document, OE Historis or downloaded Drive file holds is deleted after this.
     spreadsheet_unlinked_reading_hours: float = Field(default=24, gt=0)
+    # Acuan Mirip in Bantuan Estimasi (DEC-031): uraian found by meaning with
+    # this Gemini embedding model, when external providers are allowed and a
+    # Gemini key is set. Only references scoring at least similar_min_score
+    # (cosine; provisional, changed only with Hery's approval) are taken.
+    embedding_model: str = EMBEDDING_DEFAULT_MODEL
+    similar_min_score: float = Field(default=0.75, ge=0, le=1)
     # One reading per PDF (SHA-256), kept in this process's memory.
     extraction_cache_entries: int = Field(default=256, ge=0)
     extraction_cache_seconds: float = Field(default=8 * 3600, gt=0)
@@ -114,6 +122,11 @@ class Settings(BaseSettings):
     @classmethod
     def default_model_when_blank(cls, model: str) -> str:
         return model.strip() or GEMINI_DEFAULT_MODEL
+
+    @field_validator("embedding_model")
+    @classmethod
+    def default_embedding_model_when_blank(cls, model: str) -> str:
+        return model.strip() or EMBEDDING_DEFAULT_MODEL
 
     @field_validator("cors_origins")
     @classmethod

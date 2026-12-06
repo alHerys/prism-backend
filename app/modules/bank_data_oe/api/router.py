@@ -376,9 +376,11 @@ class ReferenceOut(BaseModel):
     # Harga Satuan per Satuan: Material + Jasa, an empty price counted as 0.
     total: str
     location: str
+    # An Acuan Mirip (DEC-031): found by meaning, not by every word.
+    similar: bool
 
 
-def _reference_json(ref: service.HistoricalReference) -> dict:
+def _reference_json(ref: service.HistoricalReference, *, similar: bool) -> dict:
     return {
         "id": ref.id,
         "source": ref.source,
@@ -395,6 +397,7 @@ def _reference_json(ref: service.HistoricalReference) -> dict:
         "services": _decimal_text(ref.services),
         "total": plain(unit_total(ref.material, ref.services)),
         "location": ref.location,
+        "similar": similar,
     }
 
 
@@ -404,14 +407,23 @@ class EstimateIn(BaseModel):
     unit: Annotated[str, Field(max_length=1000)]
     # Decimal text, such as 10 or 2.5.
     quantity: Annotated[str, Field(max_length=80)]
+    # "Pakai acuan mirip": price the Acuan Mirip with the references found by
+    # words. They are found again by the same rule; nothing is kept between.
+    use_similar: bool = False
 
 
 class EstimateOut(BaseModel):
-    """Figures are decimal text, or null when no reference matches."""
+    """Figures are decimal text from `references` alone, or null when there
+    are none."""
 
     # The Satuan Standar searched; each reference keeps its own Satuan.
     unit: str
+    # By words, then the Acuan Mirip with `use_similar` (`similar` true).
     references: list[ReferenceOut]
+    # Acuan Mirip found but not priced; empty with `use_similar`.
+    similar_candidates: list[ReferenceOut]
+    # The search by meaning failed: the figures stand on words alone.
+    similar_unavailable: bool
     material_unit_price: str | None
     services_unit_price: str | None
     unit_price: str | None
@@ -421,13 +433,27 @@ class EstimateOut(BaseModel):
 
 
 @router.post("/estimate", response_model=EstimateOut)
-def estimate(body: EstimateIn, db: SessionDep) -> dict:
+async def estimate(body: EstimateIn, request: Request) -> dict:
     """Bantuan Estimasi for one Item Pekerjaan. Nothing is saved."""
-    result = service.estimate(db, body.description, body.unit, body.quantity)
+    result = await service.estimate(
+        request.app.state.database,
+        request.app.state.similar_search,
+        body.description,
+        body.unit,
+        body.quantity,
+        use_similar=body.use_similar,
+    )
     e = result.estimate
     return {
         "unit": e.unit,
-        "references": [_reference_json(r) for r in result.references],
+        "references": [
+            _reference_json(r, similar=r.id in result.similar_ids)
+            for r in result.references
+        ],
+        "similar_candidates": [
+            _reference_json(r, similar=True) for r in result.similar_candidates
+        ],
+        "similar_unavailable": result.similar_unavailable,
         "material_unit_price": _decimal_text(e.material_unit_price),
         "services_unit_price": _decimal_text(e.services_unit_price),
         "unit_price": _decimal_text(e.unit_price),

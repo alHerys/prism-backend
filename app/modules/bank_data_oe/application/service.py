@@ -13,9 +13,15 @@ follow a replaced or removed OE at once.
 
 Every command records its Aktivitas (module BANK) with the actor from the
 session, in the same transaction.
+
+Bantuan Estimasi matches words (DEC-030) and, when they find fewer than three
+references and the search is on, offers Acuan Mirip by meaning (DEC-031),
+counted in the price only when asked.
 """
 
+import asyncio
 import hashlib
+import logging
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -26,6 +32,7 @@ from typing import Any, Literal
 from sqlalchemy import and_, delete, func, select
 from sqlalchemy.orm import Session, aliased
 
+from app.core.database import Database
 from app.core.revisions import require_revision
 from app.modules.accounts.application.models import Account
 from app.modules.activity.application import service as activity
@@ -43,6 +50,9 @@ from ..domain import estimate as rules
 from ..domain import historical
 from ..domain.historical import HistoricalRuleError
 from ..infrastructure.tables import HistoricalOERow, HistoricalReferenceRow
+from .similar import EmbeddingFailed, SimilarSearch
+
+logger = logging.getLogger("app.bank_data_oe.similar")
 
 Source = Literal["HISTORICAL_OE", "PROCUREMENT_OE"]
 
@@ -119,7 +129,14 @@ class Summary:
 @dataclass(frozen=True)
 class EstimateResult:
     estimate: rules.Estimate
+    # The references priced: by words, then Acuan Mirip when asked for.
     references: tuple[HistoricalReference, ...]
+    # The ids of the Acuan Mirip among them.
+    similar_ids: frozenset[str]
+    # Acuan Mirip found but not priced, waiting for "Pakai acuan mirip".
+    similar_candidates: tuple[HistoricalReference, ...]
+    # The search by meaning was needed and failed.
+    similar_unavailable: bool
 
 
 @dataclass(frozen=True)
@@ -361,25 +378,57 @@ def summary(db: Session) -> Summary:
     )
 
 
-def estimate(db: Session, description: str, unit: str, quantity: str) -> EstimateResult:
+def _read_references(database: Database, unit: str) -> list[HistoricalReference]:
+    """`references` in a transaction of its own, ended before any embedding."""
+    with database.transaction() as db:
+        return references(db, unit)
+
+
+async def estimate(
+    database: Database,
+    search: SimilarSearch | None,
+    description: str,
+    unit: str,
+    quantity: str,
+    *,
+    use_similar: bool = False,
+) -> EstimateResult:
     """Bantuan Estimasi for one Item Pekerjaan, searched by the Satuan Standar
-    of `unit`. Reading only: nothing is saved."""
-    wanted = rules.standard_unit(unit)
-    candidates = references(db, wanted)
-    by_key = {r.id: r for r in candidates}
+    of `unit`. Acuan Mirip are offered, or priced with `use_similar`, while
+    `search` is on; when it fails the price stands on words alone. Reading
+    only: nothing is saved but the vectors the search keeps."""
     try:
-        result = rules.estimate(
-            [
-                rules.Reference(r.id, r.description, r.unit, r.material, r.services)
-                for r in candidates
-            ],
-            description,
-            wanted,
-            quantity,
-        )
+        rules.quantity_of(quantity)
     except rules.EstimateError as exc:
         raise BankError(exc.code) from exc
-    return EstimateResult(result, tuple(by_key[r.key] for r in result.references))
+    wanted = rules.standard_unit(unit)
+    candidates = await asyncio.to_thread(_read_references, database, wanted)
+    by_key = {r.id: r for r in candidates}
+    every = [
+        rules.Reference(r.id, r.description, r.unit, r.material, r.services)
+        for r in candidates
+    ]
+    found = rules.matching(every, description, wanted)
+    similar: list[rules.Reference] = []
+    unavailable = False
+    if search is not None:
+        taken = {r.key for r in found}
+        try:
+            similar = await search.find(
+                description, found, [r for r in every if r.key not in taken]
+            )
+        except EmbeddingFailed as exc:
+            # The code only: never the uraian.
+            logger.warning("SIMILAR_SEARCH_FAILED code=%s", exc.code)
+            unavailable = True
+    used = found + similar if use_similar else found
+    return EstimateResult(
+        estimate=rules.priced(used, wanted, quantity),
+        references=tuple(by_key[r.key] for r in used),
+        similar_ids=frozenset(r.key for r in similar),
+        similar_candidates=() if use_similar else tuple(by_key[r.key] for r in similar),
+        similar_unavailable=unavailable,
+    )
 
 
 # --- commands ---------------------------------------------------------------

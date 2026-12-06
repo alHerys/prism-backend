@@ -6,18 +6,22 @@ one reference per Item Pekerjaan that has a Satuan. Referensi Historis of an
 OE Pengadaan are not stored here: they are read from the confirmed rows of the
 current OE (`spreadsheet_rows`), so replacing or removing that OE changes them
 with it.
+
+The search for Acuan Mirip (DEC-031) keeps the vector of each text it sent to
+the embedder, so the same text is never sent twice.
 """
 
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, get_args
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     Numeric,
@@ -27,11 +31,13 @@ from sqlalchemy import (
     Uuid,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
 from app.modules.procurement.domain.models import FUNGSI
+
+from ..application.similar import Task
 
 HISTORICAL_STATUSES = ("DRAFT", "CONFIRMED", "PUBLISHED")
 
@@ -212,3 +218,32 @@ class OEWorkspaceDraftRow(Base):
         ForeignKey("accounts.id", ondelete="RESTRICT")
     )
     finished_by_name: Mapped[str | None] = mapped_column(String(200))
+
+
+EMBEDDING_TASKS: tuple[str, ...] = get_args(Task)
+
+
+class TextEmbeddingRow(Base):
+    """The vector of one text as an embedding model gave it: an uraian of a
+    Referensi Historis (DOCUMENT) or what was searched (QUERY). Made when an
+    estimate first needs it, never when an OE is published; the text is kept
+    with its SHA-256, which finds it."""
+
+    __tablename__ = "text_embeddings"
+    __table_args__ = (
+        CheckConstraint(
+            "task IN (" + ", ".join(f"'{t}'" for t in EMBEDDING_TASKS) + ")",
+            name="task",
+        ),
+        CheckConstraint("text_sha256 ~ '^[0-9a-f]{64}$'", name="text_sha256"),
+        CheckConstraint("cardinality(vector) > 0", name="vector"),
+    )
+
+    model: Mapped[str] = mapped_column(String(200), primary_key=True)
+    task: Mapped[str] = mapped_column(String(16), primary_key=True)
+    text_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    text: Mapped[str] = mapped_column(Text)
+    vector: Mapped[list[float]] = mapped_column(ARRAY(Float))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )

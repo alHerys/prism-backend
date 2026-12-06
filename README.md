@@ -546,7 +546,7 @@ Historis belongs to no Pengadaan. Money is decimal text; an empty price is
 | `POST /api/bank/historical-documents/{id}/confirmation` `{"expected_revision","acknowledged"}` | Draft to Terkonfirmasi; source warnings need `acknowledged` (`WARNING_REQUIRED`) |
 | `POST /api/bank/historical-documents/{id}/publication` `{"expected_revision"}` | Terkonfirmasi to Dipublikasikan: one Referensi Historis per Item Pekerjaan with a Satuan. Refused `METADATA_REQUIRED` without Fungsi and periode, `CONFIRMATION_REQUIRED` before confirmation, `409 ALREADY_PUBLISHED` |
 | `GET /api/bank/summary` | `{"reference_count","units":[...],"documents":{"draft","confirmed","published"}}`; `units` the distinct Satuan Standar of the references |
-| `POST /api/bank/estimate` `{"description","unit","quantity"}` | Bantuan Estimasi; nothing is saved. `{"unit","references":[...],"material_unit_price","services_unit_price","unit_price","material_total","services_total","total"}`, `unit` the Satuan Standar searched, figures `null` without a matching reference; `INVALID_QUANTITY` |
+| `POST /api/bank/estimate` `{"description","unit","quantity","use_similar"}` | Bantuan Estimasi; nothing is saved but the vectors of Acuan Mirip. `{"unit","references":[...],"similar_candidates":[...],"similar_unavailable","material_unit_price","services_unit_price","unit_price","material_total","services_total","total"}`, `unit` the Satuan Standar searched, figures from `references` alone and `null` without one; `use_similar` (default `false`) prices the Acuan Mirip, otherwise they wait in `similar_candidates`; `INVALID_QUANTITY` |
 
 An OE Historis is `{id, filename, byte_size, sha256, sheet_name, warnings,
 item_count, reference_count, function_name, period, status, revision,
@@ -555,7 +555,8 @@ confirmed_by, published_at, published_by}`; `status` is `DRAFT`, `CONFIRMED` or
 `PUBLISHED`, and the Fungsi starts as the one the kop names exactly, if any. A
 reference is `{id, source, document_id, document_name, procurement_id,
 function_name, period, description, unit, volume, group, material, services,
-total, location}`, `source` `HISTORICAL_OE` or `PROCUREMENT_OE`, `volume` the
+total, location, similar}`, `source` `HISTORICAL_OE` or `PROCUREMENT_OE`,
+`similar` true for an Acuan Mirip (below), `volume` the
 Item's Volume in its own `unit` (decimal text or `null`), `group` its
 Kelompok induk (the uraian of the row directly above it, `null` without one or
 when blank; shown, never matched), `total` the Harga Satuan Material + Jasa.
@@ -583,6 +584,33 @@ counts as 0; two middle values are averaged), the Harga Satuan acuan is their
 sum, and totals are Kuantitas × Harga Satuan, all `Decimal` with 50 significant
 digits and half-even rounding, as the frontend's decimal.js. Uploading,
 correcting, confirming and publishing record an Aktivitas of module `BANK`.
+
+Acuan Mirip (DEC-031, provisional): when words find fewer than three
+references, the other references of the same Satuan Standar are scored by the
+meaning of their uraian (cosine of Gemini embeddings, worked out here; no
+pgvector). Only scores of at least `PRISM_SIMILAR_MIN_SCORE` count, and every
+size number searched (a number before `inci`, `inch`, `"`, `mm`, `cm`, or after
+`dia.`, `diameter`, `Ø`, `DN`; a decimal comma as a point) must be in the uraian,
+so "6 inci" never takes "8 inci"; other numbers need not match. Uraian are
+taken from the best score, every reference of one uraian (ignoring case)
+together, until there are three references. They come back in
+`similar_candidates` until the request says `use_similar`; then they are found
+again by the same rule and priced with the others, `similar` true. Only the
+uraian and what is searched go to Google, never a price, Volume, Pengadaan or
+Fungsi. Each text's vector is kept in `text_embeddings` (per model, task and
+text) the first time an estimate needs it, so no text is sent twice, even by
+estimates asked at once. The search is on only with
+`PRISM_EXTRACTION_EXTERNAL_ALLOWED=true` (DEC-028) and a Gemini key; off, there
+are no Acuan Mirip and no flag. When Gemini fails (after the retries and time
+limits of the Gemini settings above), the figures stand on words alone,
+`similar_unavailable` is true, and the log says `SIMILAR_SEARCH_FAILED
+code=...` without any uraian; `TEXTS_EMBEDDED model=... task=... count=...`
+counts what was sent.
+
+| Setting | Purpose |
+| --- | --- |
+| `PRISM_EMBEDDING_MODEL` | Default `gemini-embedding-001` (768 numbers per text; blank means the default) |
+| `PRISM_SIMILAR_MIN_SCORE` | Default `0.75`, provisional; change only with Hery's approval |
 
 ### OE Workspace
 

@@ -523,6 +523,9 @@ def test_bantuan_estimasi_without_a_matching_reference_has_no_price(first, publi
     assert found == {
         "unit": "m",
         "references": [],
+        # External AI is off here: no Acuan Mirip, and no flag.
+        "similar_candidates": [],
+        "similar_unavailable": False,
         "material_unit_price": None,
         "services_unit_price": None,
         "unit_price": None,
@@ -585,6 +588,7 @@ def test_a_confirmed_oe_pengadaan_enters_bank_data_oe_without_a_draft(
         "services": "250000.5",
         "total": "1250000.5",
         "location": "RAB · baris 11",
+        "similar": False,
     }
     summary = first.get("/api/bank/summary").json()
     assert (summary["reference_count"], summary["units"]) == (1, ["ls"])
