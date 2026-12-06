@@ -545,8 +545,8 @@ Historis belongs to no Pengadaan. Money is decimal text; an empty price is
 | `PUT /api/bank/historical-documents/{id}/metadata` `{"expected_revision","function_name","period"}` | One of the 15 Fungsi (`FUNGSI_UNKNOWN`) and a four-digit year (`INVALID_PERIOD`). A change makes it a Draft again and takes its references out until it is published again |
 | `POST /api/bank/historical-documents/{id}/confirmation` `{"expected_revision","acknowledged"}` | Draft to Terkonfirmasi; source warnings need `acknowledged` (`WARNING_REQUIRED`) |
 | `POST /api/bank/historical-documents/{id}/publication` `{"expected_revision"}` | Terkonfirmasi to Dipublikasikan: one Referensi Historis per Item Pekerjaan with a Satuan. Refused `METADATA_REQUIRED` without Fungsi and periode, `CONFIRMATION_REQUIRED` before confirmation, `409 ALREADY_PUBLISHED` |
-| `GET /api/bank/summary` | `{"reference_count","units":[...],"documents":{"draft","confirmed","published"}}` |
-| `POST /api/bank/estimate` `{"description","unit","quantity"}` | Bantuan Estimasi; nothing is saved. `{"references":[...],"material_unit_price","services_unit_price","unit_price","material_total","services_total","total"}`, figures `null` without a matching reference; `INVALID_QUANTITY` |
+| `GET /api/bank/summary` | `{"reference_count","units":[...],"documents":{"draft","confirmed","published"}}`; `units` the distinct Satuan Standar of the references |
+| `POST /api/bank/estimate` `{"description","unit","quantity"}` | Bantuan Estimasi; nothing is saved. `{"unit","references":[...],"material_unit_price","services_unit_price","unit_price","material_total","services_total","total"}`, `unit` the Satuan Standar searched, figures `null` without a matching reference; `INVALID_QUANTITY` |
 
 An OE Historis is `{id, filename, byte_size, sha256, sheet_name, warnings,
 item_count, reference_count, function_name, period, status, revision,
@@ -564,8 +564,15 @@ confirmed as periode. They are read from the current OE's confirmed rows, so a
 replaced OE leaves at once (its successor enters when confirmed) and a removed
 one is gone.
 
-A reference matches when its Satuan is exactly the one asked for and its
-uraian holds every typed word, ignoring case. Harga Satuan acuan Material and
+Satuan are matched by their Satuan Standar: `m2`, `M2` and `m²` are `m²`;
+`m3`, `M3` and `m³` are `m³`; `kg`, `Kg` and `KG` are `kg`; `ltr`, `liter`,
+`l` and `L` are `l`; `ls`, `Ls` and `LS` are `ls`. Any other Satuan (`bh`,
+`Ea`, `m'`, ...) is its own Satuan Standar and matches exactly. A reference
+keeps the Satuan its document writes. A reference matches when its Satuan
+Standar is that of the Satuan asked for and its uraian holds every typed word,
+ignoring case; a number at either end of a typed word matches whole ("4" finds
+`Pipa 4"` but not "Pipa 14", "Pipa 40", "Pipa 4,5" or "Tangki 4.000"), while a
+letter may sit inside a longer word ("cat" finds "Pengecatan"). Harga Satuan acuan Material and
 Jasa are each the middle value of the matching references (an empty price
 counts as 0; two middle values are averaged), the Harga Satuan acuan is their
 sum, and totals are Kuantitas × Harga Satuan, all `Decimal` with 50 significant

@@ -328,9 +328,10 @@ def test_publication_makes_one_referensi_historis_per_item_with_a_satuan(
     assert (mobilisation["material"], mobilisation["services"]) == (None, "8500000")
 
     summary = second.get("/api/bank/summary").json()
+    # The Satuan Standar of `Ls` is `ls`.
     assert summary == {
         "reference_count": 3,
-        "units": ["Ls", "m²", "m³"],
+        "units": ["ls", "m²", "m³"],
         "documents": {"draft": 0, "confirmed": 0, "published": 1},
     }
     entry = latest_activity(second)
@@ -391,9 +392,48 @@ def test_bantuan_estimasi_takes_the_middle_value_of_material_and_of_jasa(
     assert found["total"] == "800000"
 
 
+def test_bantuan_estimasi_uses_every_spelling_of_the_satuan_standar(
+    first, published, procurement
+):
+    other = copy.deepcopy(HISTORICAL_SHEET)
+    other["rows"][2] = item("2", 12, "Pengecatan tangki timbun", "M2", "60000", "50000")
+    second_doc = upload(
+        first, marker="2025", sheet=other, filename="OE-2025.xlsx"
+    ).json()
+    metadata(first, second_doc, 1, "IT Kalimantan", "2025")
+    confirm(first, second_doc, 2)
+    assert publish(first, second_doc, 3).status_code == 200
+
+    found = estimate(first, "pengecatan tangki", " m2 ", "2")
+    assert found["unit"] == "m²"
+    # Each reference keeps the Satuan its document writes.
+    assert [(r["document_name"], r["unit"]) for r in found["references"]] == [
+        ("OE-2025.xlsx", "M2"),
+        ("OE-Historis-2024.xlsx", "m²"),
+    ]
+    # Material 40000 and 60000; Jasa 50000 twice.
+    assert (found["unit_price"], found["total"]) == ("100000", "200000")
+
+    # An OE Pengadaan follows the same rule: its `ls` and the OE Historis `Ls`.
+    oe = upload_oe(first, procurement["id"]).json()
+    fix = {"row_id": "RAB:r12", "field": "material", "value": "300000"}
+    assert confirm_oe(first, oe, 1, [fix]).status_code == 200
+    mobilisation = estimate(first, "mobilisasi", "LS")
+    assert mobilisation["unit"] == "ls"
+    assert [(r["document_name"], r["unit"]) for r in mobilisation["references"]] == [
+        ("OE-2025.xlsx", "Ls"),
+        ("OE-Historis-2024.xlsx", "Ls"),
+        ("OE.xlsx", "ls"),
+    ]
+
+    summary = first.get("/api/bank/summary").json()
+    assert (summary["reference_count"], summary["units"]) == (7, ["ls", "m²", "m³"])
+
+
 def test_bantuan_estimasi_without_a_matching_reference_has_no_price(first, published):
     found = estimate(first, "pengecatan", "m")
     assert found == {
+        "unit": "m",
         "references": [],
         "material_unit_price": None,
         "services_unit_price": None,

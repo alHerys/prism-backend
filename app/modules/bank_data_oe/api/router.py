@@ -336,7 +336,7 @@ def publish(
 
 class SummaryOut(BaseModel):
     reference_count: int
-    # Every Satuan of the Referensi Historis, for the Satuan choices.
+    # Every Satuan Standar of the Referensi Historis, for the Satuan choices.
     units: list[str]
     # OE Historis by status.
     documents: dict[str, int]
@@ -403,6 +403,8 @@ class EstimateIn(BaseModel):
 class EstimateOut(BaseModel):
     """Figures are decimal text, or null when no reference matches."""
 
+    # The Satuan Standar searched; each reference keeps its own Satuan.
+    unit: str
     references: list[ReferenceOut]
     material_unit_price: str | None
     services_unit_price: str | None
@@ -418,6 +420,7 @@ def estimate(body: EstimateIn, db: SessionDep) -> dict:
     result = service.estimate(db, body.description, body.unit, body.quantity)
     e = result.estimate
     return {
+        "unit": e.unit,
         "references": [_reference_json(r) for r in result.references],
         "material_unit_price": _money(e.material_unit_price),
         "services_unit_price": _money(e.services_unit_price),

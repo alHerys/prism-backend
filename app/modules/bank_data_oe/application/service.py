@@ -217,6 +217,9 @@ def read_original(
 
 
 def _historical_references(db: Session, unit: str | None) -> list[HistoricalReference]:
+    """References of published OE Historis, or those with a spelling of the
+    Satuan Standar `unit` (published Satuan are trimmed already, so the Satuan
+    index does the search)."""
     query = (
         select(HistoricalReferenceRow, HistoricalOERow.original_filename)
         .join(HistoricalOERow, HistoricalOERow.id == HistoricalReferenceRow.document_id)
@@ -227,7 +230,7 @@ def _historical_references(db: Session, unit: str | None) -> list[HistoricalRefe
         )
     )
     if unit is not None:
-        query = query.where(HistoricalReferenceRow.unit == unit)
+        query = query.where(HistoricalReferenceRow.unit.in_(rules.spellings(unit)))
     return [
         HistoricalReference(
             id=str(ref.id),
@@ -248,8 +251,9 @@ def _historical_references(db: Session, unit: str | None) -> list[HistoricalRefe
 
 
 def _procurement_references(db: Session, unit: str | None) -> list[HistoricalReference]:
-    """Item Pekerjaan of every current, confirmed OE Pengadaan. The Satuan is
-    trimmed as an OE Historis Satuan is (`str.strip`), so the filter runs here."""
+    """Item Pekerjaan of every current, confirmed OE Pengadaan, or those of the
+    Satuan Standar `unit`. The Satuan is trimmed as an OE Historis Satuan is
+    (`str.strip`), so the filter runs here."""
     query = (
         select(
             ConfirmedSpreadsheetRow,
@@ -285,7 +289,7 @@ def _procurement_references(db: Session, unit: str | None) -> list[HistoricalRef
     ):
         assert row.unit is not None and confirmed_at is not None
         satuan = row.unit.strip()
-        if not satuan or (unit is not None and satuan != unit):
+        if not satuan or (unit is not None and rules.standard_unit(satuan) != unit):
             continue
         found.append(
             HistoricalReference(
@@ -307,8 +311,10 @@ def _procurement_references(db: Session, unit: str | None) -> list[HistoricalRef
 
 
 def references(db: Session, unit: str | None = None) -> list[HistoricalReference]:
-    """Every Referensi Historis, or those with exactly this Satuan."""
-    return _historical_references(db, unit) + _procurement_references(db, unit)
+    """Every Referensi Historis, or those whose Satuan Standar is that of
+    `unit`. Each keeps the Satuan its document writes."""
+    standard = None if unit is None else rules.standard_unit(unit)
+    return _historical_references(db, standard) + _procurement_references(db, standard)
 
 
 def summary(db: Session) -> Summary:
@@ -320,9 +326,10 @@ def summary(db: Session) -> Summary:
             )
         ).all()
     )
+    standards = {rules.standard_unit(r.unit) for r in found}
     return Summary(
         reference_count=len(found),
-        units=tuple(sorted({r.unit for r in found}, key=lambda u: (u.lower(), u))),
+        units=tuple(sorted(standards, key=lambda u: (u.lower(), u))),
         draft=statuses.get("DRAFT", 0),
         confirmed=statuses.get("CONFIRMED", 0),
         published=statuses.get("PUBLISHED", 0),
@@ -330,8 +337,9 @@ def summary(db: Session) -> Summary:
 
 
 def estimate(db: Session, description: str, unit: str, quantity: str) -> EstimateResult:
-    """Bantuan Estimasi for one Item Pekerjaan. Reading only: nothing is saved."""
-    wanted = unit.strip()
+    """Bantuan Estimasi for one Item Pekerjaan, searched by the Satuan Standar
+    of `unit`. Reading only: nothing is saved."""
+    wanted = rules.standard_unit(unit)
     candidates = references(db, wanted)
     by_key = {r.id: r for r in candidates}
     try:
